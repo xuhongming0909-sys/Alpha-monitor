@@ -117,11 +117,21 @@ def _is_a_share_trading_time():
     return morning <= t <= afternoon
 
 def _save_closing_premium(rows):
-    """保存收盘溢价率到premium_history表（每日收盘后调用）"""
+    """保存收盘溢价率到premium_history表（仅15:00-15:10保存一次，不覆盖）"""
     from data_fetch.lof_db.schema import get_db
-    from datetime import timezone
-    today = datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
+    from datetime import timezone, time as dt_time
+    now = datetime.now(timezone(timedelta(hours=8)))
+    today = now.strftime('%Y-%m-%d')
+    t = now.time()
+    # 仅在15:00-15:10之间保存（A股收盘后10分钟内）
+    if not (dt_time(15, 0) <= t <= dt_time(15, 10)):
+        return 0
+    # 检查今天是否已保存（不覆盖）
     conn = get_db()
+    existing = conn.execute('SELECT COUNT(*) FROM premium_history WHERE date=?', (today,)).fetchone()[0]
+    if existing > 0:
+        conn.close()
+        return 0
     saved = 0
     for r in rows:
         code = r.get('code')
