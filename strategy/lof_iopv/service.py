@@ -14,6 +14,7 @@ from shared.time.shanghai_time import now_iso
 from strategy.lof_iopv.calc import to_float, get_base_fx, calc_iopv
 from data_fetch.lof_iopv.fund_classifier import get_fund_class, get_index_etf_ticker, is_index_fund, is_index_ticker, is_futures_ticker, INDEX_ETF, IOPV_INDEX_FUTURES
 from data_fetch.lof_db.holdings_updater import get_holdings_source
+from datetime import datetime, timedelta
 
 _BACKTEST_PATH = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', '..', 'runtime_data', 'backtest', 'results_v2.json')
 _BACKTEST_RESULTS = {}
@@ -100,6 +101,50 @@ def _resolve_fx_rates(currencies):
         except Exception:
             pass
     return fx
+
+
+def _is_a_share_trading_time():
+    """判断当前是否为A股交易时间（9:30-15:00 CST）"""
+    from datetime import timezone
+    now = datetime.now(timezone(timedelta(hours=8)))
+    weekday = now.weekday()
+    if weekday >= 5:  # 周末
+        return False
+    t = now.time()
+    from datetime import time as dt_time
+    morning = dt_time(9, 30)
+    afternoon = dt_time(15, 0)
+    return morning <= t <= afternoon
+
+def _save_closing_premium(rows):
+    """保存收盘溢价率到premium_history表（每日收盘后调用）"""
+    from data_fetch.lof_db.schema import get_db
+    from datetime import timezone
+    today = datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d')
+    conn = get_db()
+    saved = 0
+    for r in rows:
+        code = r.get('code')
+        prem = r.get('premiumRate')
+        if code and prem is not None:
+            conn.execute(
+                'INSERT OR REPLACE INTO premium_history (code, date, premium_rate, iopv, nav, price) VALUES (?, ?, ?, ?, ?, ?)',
+                (code, today, prem, r.get('iopv'), r.get('nav'), r.get('price'))
+            )
+            saved += 1
+    conn.commit()
+    conn.close()
+    return saved
+
+def _load_closing_premiums():
+    """加载最近的收盘溢价率 {code: premium_rate}"""
+    from data_fetch.lof_db.schema import get_db
+    conn = get_db()
+    rows = conn.execute(
+        'SELECT code, premium_rate, date FROM premium_history WHERE date = (SELECT MAX(date) FROM premium_history)'
+    ).fetchall()
+    conn.close()
+    return {r[0]: {'premium_rate': r[1], 'date': r[2]} for r in rows}
 
 def build_lof_response(fetch_payload):
     """Build UI display data from source layer fetch results."""
@@ -214,6 +259,25 @@ def build_lof_response(fetch_payload):
         r["unlimitedMonitorEligible"] = unlim
 
     result.sort(key=lambda r: 9999.0 if r.get("premiumRate") is None else -abs(r["premiumRate"]))
+
+    # 收盘溢价率 + 隔夜涨幅
+    is_trading = _is_a_share_trading_time()
+    closing_premiums = _load_closing_premiums()
+
+    # A股非交易时段：保存收盘溢价率（每小时更新一次，取最新值）
+    if not is_trading:
+        _save_closing_premium(result)
+
+    for r in result:
+        code = r.get('code')
+        current_prem = r.get('premiumRate')
+        closing_data = closing_premiums.get(code)
+        if closing_data and current_prem is not None:
+            r['closingPremiumRate'] = closing_data['premium_rate']
+            r['overnightChange'] = round(current_prem - closing_data['premium_rate'], 3)
+        else:
+            r['closingPremiumRate'] = None
+            r['overnightChange'] = None
     limited = [r for r in result if r.get("limitedMonitorEligible")]
     unlimited = [r for r in result if r.get("unlimitedMonitorEligible")]
 

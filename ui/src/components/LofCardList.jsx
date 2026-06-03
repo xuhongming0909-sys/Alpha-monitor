@@ -58,6 +58,8 @@ export default function LofCardList({ rows = [], searchQuery = '', onRefresh }) 
       return <span className="muted">--</span>;
     } },
     { key: 'premiumRate', label: '溢价率', numeric: true, className: (row) => signedClass(row.premiumRate), render: (row) => formatPercent(row.premiumRate) },
+    { key: 'closingPremiumRate', label: '收盘溢价', numeric: true, className: (row) => signedClass(row.closingPremiumRate), render: (row) => row.closingPremiumRate != null ? formatPercent(row.closingPremiumRate) : '--' },
+    { key: 'overnightChange', label: '隔夜涨幅', numeric: true, className: (row) => signedClass(row.overnightChange), render: (row) => { if (row.overnightChange == null) return '--'; const v = row.overnightChange; const color = v > 0 ? '#e74c3c' : v < 0 ? '#27ae60' : '#bdc3c7'; return <span style={{color}}>{v > 0 ? '+' : ''}{v.toFixed(3)}%</span>; } },
     { key: 'iopvStatus', label: '持仓覆盖', render: (row) => row.iopvStatus ? <span className="muted" style={{fontSize:'0.8em'}}>{row.iopvStatus}</span> : '--' },
     { key: 'applyStatus', label: '申购状态', render: (row) => {
       const s = (row.applyStatus || '').toString();
