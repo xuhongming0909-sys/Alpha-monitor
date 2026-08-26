@@ -6,6 +6,18 @@
 **Do not**: dump full conversations.
 
 ## Entries
+
+### 2026-08-26 | 空闲风扇高 CPU 修复
+
+- **Symptom**: 开机静置，风扇持续散热
+- **Root cause**: Windows Search (SearchIndexer.exe) 占满一核；同时 MsMpEng 累计高
+- **Fix**:
+  - 停止 WSearch 服务，启动类型改为 Manual
+  - HKLM...Windows Search\PreventIndexingCertainPaths 加入 .codex / WeChat Files / Tencent Files / Documents\Codex / Alpha monitor runtime+archive+node_modules
+  - Set-MpPreference -ScanAvgCPULoadFactor 10
+- **Verify**: SearchIndexer 退出 Top CPU；10s 采样总 CPU 从 ~20% 降至 ~13%；风扇明显变轻
+- **Rollback**: Set-Service WSearch -StartupType AutomaticDelayedStart; Start-Service WSearch; Set-MpPreference -ScanAvgCPULoadFactor 50
+
 ### 2026-05-28 | LOF文档同步
 
 ### 2026-05-28 | LOF A/B类统一清理
