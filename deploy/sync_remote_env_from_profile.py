@@ -15,7 +15,7 @@ import paramiko
 import yaml
 
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+ROOT_DIR = Path(__file__).resolve().parents[1]
 PROFILE_PATH = ROOT_DIR / "config" / "server_profile.local.yaml"
 DEFAULT_HEALTH_PATH = "/api/health"
 HEALTH_RETRY_COUNT = 20
