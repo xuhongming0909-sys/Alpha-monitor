@@ -69,6 +69,9 @@ storage:
     cb_rights_issue_state: cb_rights_issue_state.json
     cb_rights_issue_push_config: cb_rights_issue_push_config.json
     cb_rights_issue_push_runtime: cb_rights_issue_push_runtime.json
+    zl_discount_state: zl_discount_state.json
+    zl_discount_push_config: zl_discount_push_config.json
+    zl_discount_push_runtime: zl_discount_push_runtime.json
     lof_iopv_state: lof_arbitrage_state.json
     lof_iopv_push_config: lof_arbitrage_push_config.json
     lof_iopv_push_runtime: lof_arbitrage_push_runtime.json
@@ -125,6 +128,9 @@ plugins:
     cb_rights_issue:
       enabled: true
       folder: data_fetch/cb_rights_issue
+    zl_discount:
+      enabled: true
+      folder: data_fetch/zl_discount
     lof_iopv:
       enabled: true
       folder: data_fetch/lof_iopv
@@ -156,6 +162,9 @@ plugins:
     cb_rights_issue:
       enabled: true
       folder: strategy/cb_rights_issue
+    zl_discount:
+      enabled: true
+      folder: strategy/zl_discount
     lof_iopv:
       enabled: true
       folder: strategy/lof_iopv
@@ -272,6 +281,16 @@ data_fetch:
       source_api_url: https://www.jisilu.cn/webapi/cb/pre/
       source_title: 闆嗘€濆綍鍙浆鍊洪妗?
       source_referer: https://www.jisilu.cn/web/data/cb/pre
+    zl_discount:
+      intraday: true
+      refresh_interval_ms: 60000
+      request_timeout_seconds: 30
+      daily_incremental_sync: true
+      n_paths: 500
+      r_rf: 0.025
+      vol_window: 250
+      vol_min_obs: 120
+      min_remaining_days: 25
     lof_iopv:
       intraday: true
       refresh_interval_ms: 1800000
@@ -513,6 +532,22 @@ strategy:
     limited_premium_rate_threshold: 1
     unlimited_abs_premium_rate_threshold: 5
     min_turnover_wan: 100
+  zl_discount:
+    freq: monthly
+    target_num: 10
+    top_k_replace: 3
+    reserve_num: 10
+    reserve_cash: 500
+    lot_size: 10
+    max_pos_ratio: 1.0
+    max_single_name_ratio: 0.5
+    virtual_capital: 100000
+    buy_ban_days: 10
+    sell_days: 5
+    min_avg_turnover_wan: 20
+    min_remaining_days: 25
+    sell_time: '14:51'
+    buy_time: '14:53'
 presentation:
   api_prefix: /api
   dashboard_entry: ./ui/templates/dashboard_template.html
@@ -610,6 +645,16 @@ presentation:
       - URL 页面给出的转股价按 20 日均值代理处理，行权价取转股价与当前价的较大值。
       - 250日波动率严格来自本功能独立历史库（后复权），若历史不足则不入池。
       - 页面展示的是配售期权价值估算口径，不代表实际收益保证。
+    zlDiscount:
+      data_sources:
+      - 转债/正股实时价来自新浪转债行情与东方财富转债资料；条款与强赎事件来自东财转债条款表与集思录强赎列表。
+      - 正股 250 日后复权历史来自本地共享正股历史库，缺券由 akshare hfq 自动补。
+      formulas:
+      - 理论价 = GBM 蒙特卡洛（ZL 论文口径：赎回/回售状态机 + 现金流贴现，r=2.5%）。
+      - 折价率（评分）= 理论价 ÷ 转债价 − 1；排名按评分降序。
+      strategy_notes:
+      - 月频调仓日=每月最后交易日；Top10 目标持仓，调入过 top3 门槛，强赎登记日−10 禁买/−5 卖出。
+      - 理论价为监控估算口径（票息恒定年率近似），不构成收益承诺。
     lofArb:
       data_sources:
       - 首期固定锚定集思录 LOF / QDII 页面家族；配置了集思录 Cookie 时优先读取完整列表，否则保持游客可见范围。
@@ -667,6 +712,11 @@ notification:
     default_times:
     - 08:00
     - '14:30'
+  zl_discount:
+    enabled: true
+    trading_days_only: true
+    default_times:
+    - '14:55'
   lof_iopv:
     enabled: true
     trading_days_only: false

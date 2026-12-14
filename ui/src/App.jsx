@@ -10,6 +10,7 @@ import LofCardList from './components/LofCardList.jsx';
 import SubscriptionCardList from './components/SubscriptionCardList.jsx';
 import RightsIssueCardList from './components/RightsIssueCardList.jsx';
 import MonitorCardList from './components/MonitorCardList.jsx';
+import ZlDiscountCardList from './components/ZlDiscountCardList.jsx';
 import {
   EmptyState,
   SectionPanel,
@@ -34,6 +35,7 @@ const API_ENDPOINTS = {
   monitor: '/api/monitors',
   subscriptions: '/api/market/subscriptions',
   cbRightsIssue: '/api/market/cb-rights-issue',
+  zlDiscount: '/api/market/zl-discount',
 };
 
 const CACHE_KEY = 'alpha_dashboard_cache';
@@ -121,13 +123,14 @@ function useDashboardData() {
     }
     const criticalEndpoints = [
       { key: 'health', url: API_ENDPOINTS.health, fallback: {} },
-      { key: 'resourceStatus', url: `${API_ENDPOINTS.resourceStatus}?keys=exchangeRate,cbArb,ah,ab,lofArb,cbRightsIssue`, fallback: {} },
+      { key: 'resourceStatus', url: `${API_ENDPOINTS.resourceStatus}?keys=exchangeRate,cbArb,ah,ab,lofArb,cbRightsIssue,zlDiscount`, fallback: {} },
       { key: 'cbArb', url: API_ENDPOINTS.cbArb, fallback: {} },
       { key: 'ah', url: API_ENDPOINTS.ah, fallback: [] },
       { key: 'ab', url: API_ENDPOINTS.ab, fallback: [] },
       { key: 'lofArb', url: API_ENDPOINTS.lofArb, fallback: [] },
       { key: 'monitor', url: API_ENDPOINTS.monitor, fallback: [] },
       { key: 'cbRightsIssue', url: API_ENDPOINTS.cbRightsIssue, fallback: {} },
+      { key: 'zlDiscount', url: API_ENDPOINTS.zlDiscount, fallback: {} },
     ];
 
     const resources = {};
@@ -661,6 +664,7 @@ function App() {
   const monitorRows = resources ? toArray(resources.monitor.data) : [];
   const subscriptionRows = resources ? buildSubscriptionRows(resources.subscriptions?.data) : [];
   const cbRightsIssueData = resources ? (resources.cbRightsIssue?.data || {}) : {};
+  const zlDiscountData = resources ? (resources.zlDiscount?.data || {}) : {};
 
   return (
     <>
@@ -676,6 +680,16 @@ function App() {
             {activeTab === 'ab' && <AbCardList rows={abRows} searchQuery={searchQuery} />}
             {activeTab === 'lof' && <LofCardList rows={lofRows} searchQuery={searchQuery} onRefresh={state.refreshLof} />}
             {activeTab === 'subscription' && <SubscriptionCardList rows={subscriptionRows} searchQuery={searchQuery} />}
+            {activeTab === 'zldiscount' && (
+              <ZlDiscountCardList
+                rows={toArray(zlDiscountData.rows)}
+                signals={zlDiscountData.signals || {}}
+                events={toArray(zlDiscountData.events)}
+                meta={zlDiscountData.meta || {}}
+                updateTime={state.updatedAt}
+                searchQuery={searchQuery}
+              />
+            )}
             {activeTab === 'monitor' && <MonitorPage rows={monitorRows} searchQuery={searchQuery} onRefresh={state.reload} />}
           </>
         ) : (

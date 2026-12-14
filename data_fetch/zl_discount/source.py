@@ -1,0 +1,330 @@
+# AI-SUMMARY: zl 折价上游 API：新浪转债行情+东财条款+集思录强赎+正股历史
+# 对应 INDEX.md §9.3 文件摘要索引
+
+"""zl_discount 上游数据源（照 data_fetch/convertible_bond/source.py 形态，插件内自包含）。
+
+- 新浪转债实时（akshare bond_zh_hs_cov_spot）：转债价/涨跌/成交额
+- 东财转债资料（akshare bond_zh_cov）+ 东财 datacenter RPT_BOND_CB_LIST：正股价/转股价/条款/评级
+- 集思录强赎列表（公共 JSON）：强赎状态/最后交易日/最后转股日（≈赎回登记日）/强赎价
+- 共享正股历史库（shared/db/stock_price_history_db）：250 日 hfq 波动率；缺券 akshare hfq 增量补
+"""
+
+from __future__ import annotations
+
+import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional
+
+import akshare as ak
+import requests
+from shared.db import stock_price_history_db as price_db
+
+from data_fetch.zl_discount import metrics
+
+REQUEST_TIMEOUT = 20
+EASTMONEY_DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+JSL_REDEEM_URL = "https://www.jisilu.cn/data/cbnew/redeem_list/"
+MAX_HISTORY_SYNC_WORKERS = 8
+HISTORY_LOOKBACK_DAYS = 620
+
+_JSL_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/101.0.4951.67 Safari/537.36",
+    "Referer": "https://www.jisilu.cn/data/cbnew/",
+    "X-Requested-With": "XMLHttpRequest",
+    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    "Origin": "https://www.jisilu.cn",
+}
+
+
+def _to_float(value: Any) -> Optional[float]:
+    return metrics._to_float(value)
+
+
+def _to_date_str(value: Any) -> Optional[str]:
+    d = metrics._to_date(value)
+    return d.isoformat() if d else None
+
+
+def _to_code6(value: Any) -> Optional[str]:
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    return digits[-6:].zfill(6) if digits else None
+
+
+# ---------- 实时行情 ----------
+
+
+def fetch_cov_spot_map() -> Dict[str, Dict[str, Any]]:
+    """新浪转债实时：bondName/price/changePercent/turnoverAmountYi/tickTime。"""
+    try:
+        df = ak.bond_zh_hs_cov_spot()
+    except Exception:
+        return {}
+    if df is None or df.empty:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for record in df.to_dict("records"):
+        code = _to_code6(record.get("code"))
+        if not code:
+            continue
+        amount = _to_float(record.get("amount"))
+        out[code] = {
+            "bondName": str(record.get("name") or "").strip() or None,
+            "price": _to_float(record.get("trade")),
+            "changePercent": _to_float(record.get("changepercent")),
+            "turnoverAmountYi": (amount / 1e8) if amount is not None else None,
+            "tickTime": str(record.get("ticktime") or "").strip() or None,
+        }
+    return out
+
+
+def fetch_cov_quote_map() -> Dict[str, Dict[str, Any]]:
+    """东财转债资料：正股价/转股价/转股价值/溢价率/评级/上市日。"""
+    try:
+        df = ak.bond_zh_cov()
+    except Exception:
+        return {}
+    if df is None or df.empty:
+        return {}
+
+    def pick(candidates: List[str]) -> Optional[str]:
+        for name in candidates:
+            if name in df.columns:
+                return name
+        return None
+
+    cols = {
+        "code": pick(["债券代码", "代码", "bond_code", "bondCode"]),
+        "stockCode": pick(["正股代码", "股票代码", "stock_code", "stockCode"]),
+        "stockName": pick(["正股简称", "股票简称", "stock_name", "stockName"]),
+        "stockPrice": pick(["正股价", "正股价格", "stock_price", "stockPrice"]),
+        "convertPrice": pick(["转股价", "转股价格", "convert_price", "convertPrice"]),
+        "convertValue": pick(["转股价值", "convert_value", "convertValue"]),
+        "premiumRate": pick(["转股溢价率", "溢价率", "premium_rate", "premiumRate"]),
+        "rating": pick(["信用评级", "rating", "信用级别"]),
+        "listingDate": pick(["上市时间", "上市日期", "listing_date", "listingDate"]),
+    }
+    if not cols["code"]:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for record in df.to_dict("records"):
+        code = _to_code6(record.get(cols["code"]))
+        if not code:
+            continue
+        out[code] = {
+            "stockCode": _to_code6(record.get(cols["stockCode"])) if cols["stockCode"] else None,
+            "stockName": str(record.get(cols["stockName"]) or "").strip() or None if cols["stockName"] else None,
+            "stockPrice": _to_float(record.get(cols["stockPrice"])) if cols["stockPrice"] else None,
+            "convertPrice": _to_float(record.get(cols["convertPrice"])) if cols["convertPrice"] else None,
+            "convertValue": _to_float(record.get(cols["convertValue"])) if cols["convertValue"] else None,
+            "premiumRate": _to_float(record.get(cols["premiumRate"])) if cols["premiumRate"] else None,
+            "rating": str(record.get(cols["rating"]) or "").strip() or None if cols["rating"] else None,
+            "listingDate": _to_date_str(record.get(cols["listingDate"])) if cols["listingDate"] else None,
+        }
+    return out
+
+
+def fetch_cov_basic_map() -> Dict[str, Dict[str, Any]]:
+    """东财 RPT_BOND_CB_LIST：条款/日期/评级/触发价/公告日。"""
+    out: Dict[str, Dict[str, Any]] = {}
+    page = 1
+    while page <= 20:
+        params = {
+            "reportName": "RPT_BOND_CB_LIST", "columns": "ALL", "source": "WEB",
+            "client": "WEB", "pageNumber": str(page), "pageSize": "500",
+        }
+        try:
+            payload = requests.get(EASTMONEY_DATA_URL, params=params, timeout=REQUEST_TIMEOUT).json()
+        except Exception:
+            break
+        rows = (payload.get("result") or {}).get("data") or []
+        if not rows:
+            break
+        for row in rows:
+            code = _to_code6(row.get("SECURITY_CODE"))
+            if not code:
+                continue
+            out[code] = {
+                "stockCode": _to_code6(row.get("CONVERT_STOCK_CODE")),
+                "stockName": str(row.get("SECURITY_SHORT_NAME") or "").strip() or None,
+                "rating": str(row.get("RATING") or "").strip() or None,
+                "transferPrice": _to_float(row.get("TRANSFER_PRICE")),
+                "listingDate": _to_date_str(row.get("LISTING_DATE")),
+                "transferStartDate": _to_date_str(row.get("TRANSFER_START_DATE")),
+                "maturityDate": _to_date_str(row.get("EXPIRE_DATE")),
+                "delistDate": _to_date_str(row.get("DELIST_DATE")),
+                "ceaseDate": _to_date_str(row.get("CEASE_DATE")),
+                "couponRate": _to_float(row.get("COUPON_IR")),
+                "resaleClause": str(row.get("RESALE_CLAUSE") or "").strip() or None,
+                "redeemClause": str(row.get("REDEEM_CLAUSE") or "").strip() or None,
+                "redeemTrigPrice": _to_float(row.get("REDEEM_TRIG_PRICE")),
+                "resaleTrigPrice": _to_float(row.get("RESALE_TRIG_PRICE")),
+                "isRedeem": str(row.get("IS_REDEEM") or "").strip() or None,
+                "noticeDateSh": _to_date_str(row.get("NOTICE_DATE_SH")),
+                "noticeDateHs": _to_date_str(row.get("NOTICE_DATE_HS")),
+            }
+        pages = int((payload.get("result") or {}).get("pages") or 0)
+        if pages and page >= pages:
+            break
+        page += 1
+    return out
+
+
+# ---------- 强赎事件（集思录强赎列表） ----------
+
+
+def _parse_jsl_force_redeem_text(text: str) -> Dict[str, Optional[str]]:
+    """force_redeem 文本抽 最后交易日/最后转股日(≈赎回登记日)/赎回价。"""
+    out: Dict[str, Optional[str]] = {"lastTradeDate": None, "lastConvertDate": None, "redeemPrice": None}
+    for key, pattern in (
+        ("lastTradeDate", r"最后交易日\s*(\d{4})年(\d{1,2})月(\d{1,2})日"),
+        ("lastConvertDate", r"最后转股日\s*(\d{4})年(\d{1,2})月(\d{1,2})日"),
+    ):
+        m = re.search(pattern, text)
+        if m:
+            out[key] = f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    m = re.search(r"赎回价\s*(\d+(?:\.\d+)?)", text)
+    if m:
+        out["redeemPrice"] = m.group(1)
+    return out
+
+
+def strip_html(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", text or "").strip()
+
+
+def fetch_redeem_events() -> Dict[str, Dict[str, Any]]:
+    """集思录强赎列表：活跃强赎券的登记日/最后交易日/强赎价/状态。"""
+    try:
+        resp = requests.post(
+            JSL_REDEEM_URL,
+            params={"___jsl": "LST___t=1653394005966"},
+            json={"rp": "200"},
+            headers=_JSL_HEADERS,
+            timeout=REQUEST_TIMEOUT,
+        )
+        rows = (resp.json() or {}).get("rows") or []
+    except Exception:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for item in rows:
+        cell = item.get("cell") or {}
+        code = _to_code6(cell.get("bond_id"))
+        if not code:
+            continue
+        parsed = _parse_jsl_force_redeem_text(str(cell.get("force_redeem") or ""))
+        out[code] = {
+            "redeemFlag": str(cell.get("redeem_flag") or "").strip() or None,
+            "redeemStatus": strip_html(str(cell.get("redeem_count") or "")) or strip_html(str(cell.get("redeem_icon") or "")),
+            "lastTradeDate": parsed["lastTradeDate"] or _to_date_str(cell.get("delist_dt")),
+            "lastConvertDate": parsed["lastConvertDate"],
+            "redeemPrice": _to_float(parsed["redeemPrice"]) or _to_float(cell.get("real_force_redeem_price")),
+            "clause": str(cell.get("redeem_tc") or "").strip() or None,
+            "triggerRatio": _to_float(str(cell.get("redeem_price_ratio") or "").replace("%", "")),
+            "triggerPrice": _to_float(cell.get("force_redeem_price")),
+            "convertPrice": _to_float(cell.get("convert_price")),
+            "maturityDate": _to_date_str(cell.get("maturity_dt")),
+            "satisfiedCount": str(cell.get("redeem_count") or "").strip() or None,
+        }
+    return out
+
+
+# ---------- 正股历史（共享库 + 缺券增量补） ----------
+
+
+def load_sigma_map(stock_codes: List[str], lookback: int = 250, min_obs: int = 120) -> Dict[str, Dict[str, Any]]:
+    """从共享正股历史库算 σ；样本不足的记 n_vol=0（估值层 fail-closed）。"""
+    out: Dict[str, Dict[str, Any]] = {}
+    for code in sorted(set(c for c in stock_codes if c)):
+        try:
+            bars = price_db.load_recent_bars(code, min_rows=lookback + 2)
+        except Exception:
+            bars = []
+        sigma, n_vol = metrics.hist_sigma_from_bars(bars, lookback=lookback, min_obs=min_obs)
+        out[code] = {"sigma": sigma, "nVol": n_vol}
+    return out
+
+
+def _to_tx_symbol(stock_code: str) -> str:
+    code = str(stock_code).zfill(6)
+    return f"sh{code}" if code.startswith(("6", "9")) else f"sz{code}"
+
+
+def _fetch_stock_hfq_rows(symbol: str, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+    """akshare 后复权日线三源兜底（照 convertible_bond 同名逻辑自包含实现）。"""
+    attempts = (
+        lambda: ak.stock_zh_a_daily(symbol=_to_tx_symbol(symbol), start_date=start_date,
+                                    end_date=end_date, adjust="hfq"),
+        lambda: ak.stock_zh_a_hist_tx(symbol=_to_tx_symbol(symbol), start_date=start_date,
+                                      end_date=end_date, adjust="hfq"),
+        lambda: ak.stock_zh_a_hist(symbol=str(symbol), period="daily", start_date=start_date,
+                                   end_date=end_date, adjust="hfq"),
+    )
+    for fetch in attempts:
+        try:
+            frame = fetch()
+        except Exception:
+            continue
+        if frame is None or frame.empty:
+            continue
+        rows: List[Dict[str, Any]] = []
+        for record in frame.to_dict("records"):
+            trade_date = str(record.get("date") or record.get("trade_date") or "")[:10]
+            close = _to_float(record.get("close"))
+            if not trade_date or close is None:
+                continue
+            rows.append({
+                "date": trade_date,
+                "close": close,
+                "high": _to_float(record.get("high")),
+                "low": _to_float(record.get("low")),
+                "amount": _to_float(record.get("amount")),
+            })
+        if rows:
+            return rows
+    return []
+
+
+def sync_missing_stock_history(stock_codes: List[str], min_rows: int = 130) -> Dict[str, int]:
+    """缺历史的正股增量补入共享库（自动更新）；已够样本的不动。"""
+    targets = []
+    for code in sorted(set(c for c in stock_codes if c)):
+        try:
+            bars = price_db.load_recent_bars(code, min_rows=min_rows)
+        except Exception:
+            bars = []
+        if len(bars) < min_rows:
+            targets.append(code)
+    if not targets:
+        return {"requested": 0, "syncedSymbols": 0, "writtenRows": 0}
+    end_date = datetime.now().strftime("%Y%m%d")
+    start_date = (datetime.now() - timedelta(days=HISTORY_LOOKBACK_DAYS)).strftime("%Y%m%d")
+    synced, written = 0, 0
+    with ThreadPoolExecutor(max_workers=min(MAX_HISTORY_SYNC_WORKERS, len(targets))) as executor:
+        future_map = {
+            executor.submit(_fetch_stock_hfq_rows, code, start_date, end_date): code
+            for code in targets
+        }
+        for future in as_completed(future_map):
+            try:
+                rows = future.result()
+            except Exception:
+                rows = []
+            if rows:
+                written += int(price_db.upsert_price_rows(future_map[future], rows, "akshare_hfq_zl") or 0)
+                synced += 1
+    return {"requested": len(targets), "syncedSymbols": synced, "writtenRows": written}
+
+
+# ---------- 交易日历 ----------
+
+
+def load_trade_calendar() -> List[str]:
+    """沪深交易日历（升序 YYYY-MM-DD）；抓取失败返回空列表由策略层降级。"""
+    try:
+        df = ak.tool_trade_date_hist_sina()
+        dates = sorted({str(d)[:10] for d in df["trade_date"].tolist()})
+        return dates
+    except Exception:
+        return []

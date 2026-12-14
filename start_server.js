@@ -34,6 +34,8 @@ const { createMainSummaryService } = require('./notification/summary/main_summar
 const { createEventAlertService } = require('./notification/alerts/event_alert_service');
 const { createCbArbitragePushService } = require('./notification/cb_arbitrage/service');
 const { createCbRightsIssuePushService } = require('./notification/cb_rights_issue/service');
+const { createZlDiscountPushService } = require('./notification/zl_discount/service');
+const { buildZlDiscountMarkdown } = require('./notification/styles/zl_discount_markdown');
 const { createLofIopvPushService } = require('./notification/lof_iopv/service');
 const { createMergerReportService } = require('./notification/merger_report/service');
 const { createWeComScheduler } = require('./notification/scheduler/wecom_scheduler');
@@ -102,6 +104,9 @@ const CB_ARBITRAGE_NOTIFICATION_CONFIG = (NOTIFICATION_CONFIG?.cb_arbitrage && t
   : {};
 const LOF_IOPV_NOTIFICATION_CONFIG = (NOTIFICATION_CONFIG?.lof_iopv && typeof NOTIFICATION_CONFIG.lof_iopv === 'object')
   ? NOTIFICATION_CONFIG.lof_iopv
+  : {};
+const ZL_DISCOUNT_NOTIFICATION_CONFIG = (NOTIFICATION_CONFIG?.zl_discount && typeof NOTIFICATION_CONFIG.zl_discount === 'object')
+  ? NOTIFICATION_CONFIG.zl_discount
   : {};
 const INDEX_FILE = path.resolve(
   ROOT,
@@ -353,6 +358,14 @@ const DEFAULT_LOF_IOPV_PUSH_CONFIG = {
   ),
   tradingDaysOnly: LOF_IOPV_NOTIFICATION_CONFIG?.trading_days_only !== false,
 };
+const DEFAULT_ZL_DISCOUNT_PUSH_CONFIG = {
+  enabled: Boolean(ZL_DISCOUNT_NOTIFICATION_CONFIG?.enabled),
+  times: normalizeTimeListConfig(
+    ZL_DISCOUNT_NOTIFICATION_CONFIG?.default_times,
+    '14:55'
+  ).slice(0, 2),
+  tradingDaysOnly: ZL_DISCOUNT_NOTIFICATION_CONFIG?.trading_days_only !== false,
+};
 
 function buildDashboardTableUiConfig(config = {}) {
   const minWidthSource = config && typeof config.min_width_by_kind === 'object' ? config.min_width_by_kind : {};
@@ -408,7 +421,7 @@ function buildDashboardModuleNotesConfig(config = {}) {
   };
 
   const result = {};
-  for (const moduleKey of ['subscription', 'cbArb', 'ah', 'ab', 'lofArb', 'monitor', 'dividend', 'merger', 'cbRightsIssue']) {
+  for (const moduleKey of ['subscription', 'cbArb', 'ah', 'ab', 'lofArb', 'monitor', 'dividend', 'merger', 'cbRightsIssue', 'zlDiscount']) {
     const note = buildModuleNote(moduleKey);
     if (note.dataSources.length || note.formulas.length || note.strategyNotes.length) {
       result[moduleKey] = note;
@@ -699,6 +712,13 @@ const DATASETS = {
       return callDataCore(['cb-rights-issue'], { timeout: 300000, maxBuffer: 1024 * 1024 * 50 });
     },
   },
+  zlDiscount: {
+    intraday: pluginFetchConfig('zl_discount').intraday !== false,
+    refreshIntervalMs: toIntConfig(pluginFetchConfig('zl_discount').refresh_interval_ms, 60 * 1000),
+    dbDailySync: pluginFetchConfig('zl_discount').daily_incremental_sync !== false,
+    fetch: () => callDataCore(['zl-discount'], { timeout: 300000, maxBuffer: 1024 * 1024 * 50 }),
+    dailySync: () => callDataCore(['zl-discount'], { timeout: 300000, maxBuffer: 1024 * 1024 * 50 }),
+  },
   lofArb: {
     intraday: pluginFetchConfig('lof_iopv').intraday !== false,
     refreshIntervalMs: toIntConfig(pluginFetchConfig('lof_iopv').refresh_interval_ms, 5 * 60 * 1000),
@@ -768,6 +788,17 @@ const cbRightsIssuePushConfigStore = STATE_REGISTRY.read('cb_rights_issue_push_c
   tradingDaysOnly: DEFAULT_CB_RIGHTS_ISSUE_PUSH_CONFIG.tradingDaysOnly,
 });
 const cbRightsIssuePushRuntimeState = STATE_REGISTRY.read('cb_rights_issue_push_runtime', 'cb_rights_issue_push_runtime.json', {
+  pushRecords: {},
+  lastAttemptAt: null,
+  lastSuccessAt: null,
+  lastError: null,
+});
+const zlDiscountPushConfigStore = STATE_REGISTRY.read('zl_discount_push_config', 'zl_discount_push_config.json', {
+  enabled: DEFAULT_ZL_DISCOUNT_PUSH_CONFIG.enabled,
+  times: [...DEFAULT_ZL_DISCOUNT_PUSH_CONFIG.times],
+  tradingDaysOnly: DEFAULT_ZL_DISCOUNT_PUSH_CONFIG.tradingDaysOnly,
+});
+const zlDiscountPushRuntimeState = STATE_REGISTRY.read('zl_discount_push_runtime', 'zl_discount_push_runtime.json', {
   pushRecords: {},
   lastAttemptAt: null,
   lastSuccessAt: null,
@@ -860,6 +891,14 @@ function saveCbRightsIssuePushConfigStore() {
 
 function saveCbRightsIssuePushRuntimeState() {
   STATE_REGISTRY.write('cb_rights_issue_push_runtime', 'cb_rights_issue_push_runtime.json', cbRightsIssuePushRuntimeState);
+}
+
+function saveZlDiscountPushConfigStore() {
+  STATE_REGISTRY.write('zl_discount_push_config', 'zl_discount_push_config.json', zlDiscountPushConfigStore);
+}
+
+function saveZlDiscountPushRuntimeState() {
+  STATE_REGISTRY.write('zl_discount_push_runtime', 'zl_discount_push_runtime.json', zlDiscountPushRuntimeState);
 }
 
 function saveLofArbStateStore() {
@@ -1205,6 +1244,16 @@ const cbRightsIssuePushRuntimeDomain = createModulePushRuntimeStore({
   save: saveCbRightsIssuePushRuntimeState,
   parsePushMinutes: (value) => cbRightsIssuePushConfigDomain.parsePushMinutes(value),
 });
+const zlDiscountPushConfigDomain = createModulePushConfigStore({
+  state: zlDiscountPushConfigStore,
+  defaultConfig: DEFAULT_ZL_DISCOUNT_PUSH_CONFIG,
+  save: saveZlDiscountPushConfigStore,
+});
+const zlDiscountPushRuntimeDomain = createModulePushRuntimeStore({
+  state: zlDiscountPushRuntimeState,
+  save: saveZlDiscountPushRuntimeState,
+  parsePushMinutes: (value) => zlDiscountPushConfigDomain.parsePushMinutes(value),
+});
 migrateLofArbPushConfigStore();
 const lofArbPushConfigDomain = createModulePushConfigStore({
   state: lofArbPushConfigStore,
@@ -1271,6 +1320,20 @@ const cbRightsIssuePushService = createCbRightsIssuePushService({
   buildMarkdown: buildCbRightsIssueMarkdown,
   getShanghaiParts,
   parsePushMinutes: (value) => cbRightsIssuePushConfigDomain.parsePushMinutes(value),
+  isTradingWeekday,
+  isDeliveryAvailable: () => Boolean(WECOM_WEBHOOK_URL),
+  nowIso,
+  logInfo: (message) => console.info(message),
+  logError: (scope, error) => console.error(scope, error?.message || error),
+});
+const zlDiscountPushService = createZlDiscountPushService({
+  getConfig: () => zlDiscountPushConfigDomain.getConfig(),
+  runtimeStore: zlDiscountPushRuntimeDomain,
+  getDataset,
+  sendMarkdown: (markdown) => weComClient.sendMarkdown(markdown),
+  buildMarkdown: (payload) => buildZlDiscountMarkdown(payload, { pushHtmlUrl: PUSH_HTML_URL }),
+  getShanghaiParts,
+  parsePushMinutes: (value) => zlDiscountPushConfigDomain.parsePushMinutes(value),
   isTradingWeekday,
   isDeliveryAvailable: () => Boolean(WECOM_WEBHOOK_URL),
   nowIso,
@@ -2107,6 +2170,7 @@ async function runPushSchedulerCycle(context = 'tick') {
     await weComScheduler.runTick();
     await cbArbitragePushService.runIfNeeded();
     await cbRightsIssuePushService.runIfNeeded();
+    await zlDiscountPushService.runIfNeeded();
     await lofArbPushService.runIfNeeded();
     updateHealthSection('push_scheduler', 'ok', 'Push scheduler is healthy', details);
   } catch (error) {

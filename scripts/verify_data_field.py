@@ -26,6 +26,7 @@ ENDPOINTS = {
     "convertible-bonds": "/api/market/convertible-bonds",
     "convertible-bond-arbitrage": "/api/market/convertible-bond-arbitrage",
     "cb-rights-issue": "/api/market/cb-rights-issue",
+    "zl-discount": "/api/market/zl-discount",
     "merger": "/api/market/merger",
     "event-arbitrage": "/api/market/event-arbitrage",
 }
@@ -34,6 +35,7 @@ DIRECT_HANDLERS = {
     "lof": "_fetch_lof_direct",
     "ah": "_fetch_ah_direct",
     "exchange-rate": "_fetch_fx_direct",
+    "zl": "_fetch_zl_direct",
 }
 
 
@@ -53,6 +55,15 @@ def _fetch_ah_direct():
 def _fetch_fx_direct():
     from shared.market_service import get_fx_rates
     return {"success": True, "data": get_fx_rates(["USD", "HKD"])}
+
+
+def _fetch_zl_direct():
+    from data_fetch.zl_discount.fetcher import fetch_zl_discount_snapshot
+    from data_fetch.zl_discount.normalizer import normalize_zl_discount_snapshot
+    from strategy.zl_discount.service import build_zl_discount_response
+    payload = fetch_zl_discount_snapshot()
+    records = normalize_zl_discount_snapshot(payload)
+    return build_zl_discount_response(payload, records)
 
 
 def resolve_field(data, field_path):

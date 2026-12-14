@@ -1,0 +1,120 @@
+# zl 折价模块规格
+
+**Created**: 2026-12-15
+**Last Updated**: 2026-12-15
+**Status**: active
+**移植源**: QuantHub `strategies/zl_bs_tv_discount` + `factors/zl_theo_value`（月频终版，回测 ALL 21.34%/期末 51 万）
+
+## 1. 范围与定位
+
+zl 折价 = 全市场存续可转债实时面板 + Top10 月频调仓信号 + 监控事件。
+与现有"理论折价"（cbArb 纯债+BS 期权参考值）**并行独立**，理论价为 GBM 蒙特卡洛（ZL 2025 论文口径）。
+输出形态对齐现有折价策略（买入/卖出/监控）：持仓建议、调入/调出信号、监控事件。
+
+## 2. 数据流
+
+```
+上游（新浪转债行情/东财转债资料+条款/集思录强赎/本地正股历史库）
+  → data_fetch/zl_discount（fetch+normalize+MC 指标，Bus 记录）
+  → strategy/zl_discount（排名/调仓/门槛/事件，业务判断）
+  → ui /api/market/zl-discount（网页面板）+ notification/zl_discount（企业微信推送）
+```
+
+## 3. 数据源与更新节奏
+
+| 数据 | 源 | 节奏 |
+|---|---|---|
+| 转债/正股实时价、成交额 | 新浪转债行情（akshare bond_zh_hs_cov_spot）+ 东财转债资料（bond_zh_cov） | 60s 刷新 |
+| 条款（转股价/到期日/到期赎回价/强赎回售条款/评级/公告日） | 东财 datacenter RPT_BOND_CB_LIST | 60s 刷新（低频变化） |
+| 强赎事件（最后交易日/最后转股日/强赎价/状态） | 集思录强赎列表 redeem_list（无 cookie 公共 JSON） | 60s 刷新 |
+| 正股 250 日历史（σ） | 共享库 `shared/db/stock_price_history_db.py`（已有的直接用）+ 缺券 akshare hfq 增量补（自动更新） | 每轮增量 |
+| 交易日历 | akshare tool_trade_date_hist_sina（运行态缓存） | 每日首跑 |
+
+## 4. 理论价（MC）口径
+
+移植 QuantHub `zl_mc_paper`（GBM + literal 赎回状态机 + 回售下修二分 + 现金流贴现）：
+
+- `S_{t+dt}=S·exp((r−σ²/2)dt+σ√dt·Z)`；σ=250 日 hfq 对数收益年化（有效样本<120 不估值）；r=r_rf=0.025（漂移与贴现同率）
+- 赎回：滑动 call_window 日内 hit≥call_days → 终止，payoff=max(S·100/X, call_px)
+- 回售：连续 put_n_days 日 S≤X·put_trigger 且回售价>BS 近似 → 二分 60 次反算下修转股价，每计息年度最多一次
+- 到期：payoff=max(S_T·100/X, V_mat)；票息按终止日前实际发生额贴现
+- 种子：`md5(code|date|paper|seed)` 逐券确定性；`n_paths=500`（监控简化，QuantHub 因子层 2000）
+- 到期富余：剩余交易日 <25 不估值、不可买（QuantHub min_remaining_days=25）
+
+**与 QuantHub 终版差异（透明标注）**：
+1. 票息：东财无逐年票息表，用 COUPON_IR 恒定年率近似（付息日=到期日周年回推）；理论价逐券可偏 ±1~3 元，评分排名高度一致
+2. 条款参数：从强赎/回售条款文本解析（连续交易日数/触发比例）；解析失败用标准条款（触发比=REDEEM_TRIG_PRICE/TRANSFER_PRICE，30 窗口/15 天）
+3. 价格锚：实时快照价（QuantHub 回测为 14:50 锚）
+4. n_paths=500（QuantHub 2000）；纯 paper 模式，不跑 pbv 对照
+
+## 5. 评分与排名
+
+- `discount_score = theory_price / price − 1`（理论价/市价−1，任务书口径）
+- 全量排名：score 降序，同分按代码；面板每行显示 `rank`
+- Top10 = 排名前 10（target_num=10）
+
+## 6. 月频调仓信号（strategy 层）
+
+- **调仓日 = 每月最后交易日**（QuantHub `is_rebalance_day` 源口径；任务书"月初首交易日"表述与源不符，按源实现，回测成绩对应源口径）
+- **补格（逐日）**：持仓<10 直接过筛池顺位补足，不受 top3 门槛
+- **替换（仅调仓日）**：候选 score 须严格优于当前持仓序列第 3 深折价（top3 门槛）才调入，换出=score 最低者，不达标即停
+- **串行格子预算**：`budget_k=max(remaining−reserve_cash,0)/剩余队列长`，一手（10 张）成本>格预算→跳过留痕+备补位（排名 11 起）入同格再试，余量滚入下一只
+- **50% 单票帽**（任务书要求，QuantHub 源无此帽，config `max_single_name_ratio: 0.5`）：单票买入额 ≤ 50% 可部署资金
+- 虚拟盘状态（持仓/现金）存运行态 `zl_discount_state.json`，出信号后自动落账（监控口径）
+
+## 7. 强赎与到期事件（监控事件）
+
+- **强赎禁买**：登记日 −10 自然日 起禁买（`buy_ban_from`）
+- **强赎卖出**：登记日 −5 交易日 起加急卖出（`sell_from`，不等调仓窗）
+- 登记日来源：集思录强赎列表 force_redeem 文本"最后转股日"（≈赎回登记日，`_src=jsl_last_convert`）→ 缺则东财赎回公告日回退（`_src=notice_fallback`，买卖窗口同点起算）
+- **到期富余**：剩余交易日 <25 → 监控事件（到期临近），禁买
+- 强赎状态/已退市/到期券从排名池剔除（面板保留展示、可买否=否+原因）
+
+## 8. 可买否（buyable）判定
+
+可买 = 全部满足：有理论价、未禁买（强赎窗外）、剩余交易日≥25、非 ST、非强赎进行中、10 日均转债成交额>20 万元（不足 10 日样本用可用日均值）、转股期已开始。
+不满足时 `buyable=false` + `buyableReason` 显式原因码（不伪造）。
+
+## 9. 接口合同
+
+`GET /api/market/zl-discount`（`?force=1` 强制刷新）：
+
+```json
+{
+  "success": true,
+  "data": { "rows": [], "signals": {}, "events": [], "meta": {} },
+  "updateTime": "", "source": "sina_cov_spot+eastmoney_cb_list+jsl_redeem", "tradeDate": ""
+}
+```
+
+- `rows[]`（全市场存续转债，score 降序）：`code/bondName/price/changePercent/stockCode/stockName/stockPrice/convertPrice/convertValue/premiumRate/theoryPrice/theoryStderr/discountScore/rank/sigma/remainingYears/remainingDays/maturityDate/maturityRedeemPrice/rating/forceRedeemStatus/redeemRecordDate/buyBanFrom/sellFrom/avgTurnoverWan/isSt/buyable/buyableReason/inTarget`
+- `signals`：`{ isRebalanceDay, nextRebalanceDate, freq, target: [{symbol,bondName,price,qty,budgetYuan,score}], buy: [...], sell: [...], skipped: [], budgetEachYuan, deployCashYuan, reserveCashYuan }`
+- `events[]`：`{ type: redeem_buy_ban|redeem_sell|maturity_warning, code, bondName, date, note }`
+- `meta`：`{ model: "zl_mc_paper", nPaths, rRf, sourceNotes: [], gapNotes: [] }`
+
+## 10. 展示规则（React，顶层 Tab「zl 折价」）
+
+- 页面上半：策略信号区块——本次调仓建议（Top10 目标表：代码/名称/现价/评分/建议张数）+ 调入/调出列表 + 监控事件列表
+- 页面下半：全市场面板（简洁模块表格，照理论折价页形态）：转债/代码/转债价/正股/正股价/转股价/理论价/折价率/排名/强赎状态/到期日/可买否
+- 空值显示 `--`；标题自带数据时间与模型标注
+
+## 11. 推送规则
+
+- 独立推送模块 `notification/zl_discount`（照 cb_arbitrage 形态）：调仓日推送调入/调出/目标持仓；盘中强赎卖出窗/禁买窗触发即时推送
+- Markdown 紧凑逐行；超长由统一发送层截断并保留网页入口
+- 推送配置：`config.yaml notification.zl_discount`（enabled/trading_days_only/default_times）
+
+## 12. 配置（config/config.yaml）
+
+- `plugins.data_fetch.zl_discount` / `plugins.strategy.zl_discount` 注册
+- `data_fetch.plugins.zl_discount`：refresh_interval_ms=60000、n_paths、r_rf、vol_window/min_obs、min_remaining_days
+- `strategy.zl_discount`：target_num=10、top_k_replace=3、reserve_cash、lot_size=10、max_single_name_ratio=0.5、virtual_capital、buy_ban_days=10、sell_days=5、min_avg_turnover_wan=20、freq=monthly
+- `storage.runtime_files.zl_discount_state`
+
+## 13. 验收规则
+
+1. `python scripts/check_plugin_boundaries.py` 通过
+2. python/node 测试绿（评分公式、排名、top3 门槛、强赎窗、到期门、格子预算、50% 帽、Markdown、推送服务）
+3. 本地起服：面板全量可见、信号区块正确、推送链路通
+4. 抽 3 日信号与 QuantHub 口径对照（评分公式/排名方向/门槛一致）
+5. 服务器部署后远程可达、数据在刷

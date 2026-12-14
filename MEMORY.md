@@ -224,3 +224,11 @@
   7. 清理 20 个 BOM 文件
 - **验证**: PowerShell/Python/Node.js 三层读 INDEX.md 中文均正确
 - **待办**: 重启 Windows 使系统代码页 65001 生效
+### 2026-12-15 | 新增 zl 折价插件（全市场面板+月频调仓+推送+服务器部署）
+
+- **任务**: 移植 QuantHub zl 折价月频策略（理论价 MC/市价−1 评分 Top10）为 Alpha monitor 监控插件
+- **新增**: data_fetch/zl_discount（zl_mc.py 内核移植+source/metrics/normalizer/fetcher）、strategy/zl_discount、notification/zl_discount+styles、ui ZlDiscountCardList + 顶层 Tab「zl 折价」、specs/zl-discount.md、tests 33 例
+- **口径要点**: 月频调仓=每月最后交易日（源口径，任务书"月初"与源不符按源）；强赎登记日=集思录最后转股日（缺回退公告日）−10 自然日禁买/−5 交易日卖出；到期富余 25 交易日；50% 单票帽（任务书要求，源无）；串行格子预算
+- **差异**: 票息=COUPON_IR 恒定年率近似；n_paths=500（源 2000）；实时价锚
+- **验证**: pytest 26 绿 + node zl 7 绿 + verify_data_field 3 层 PASS + 本地起服 API/UI 可见；边界检查 zl 零违规
+- **遗留**: 存量红（开工前已红）：convertible_discount 4 例（cb 转债模块内部，禁改）、root_cleanliness（根目录遗留 temp_* 等）、边界检查 lof_db/lof_iopv 互引 18 条

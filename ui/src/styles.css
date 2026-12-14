@@ -809,3 +809,42 @@ h2 {
     display: none;
   }
 }
+
+/* zl 折价面板（1215 插件新增样式） */
+.zl-signals-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 8px 10px;
+  font-size: 13px;
+  color: var(--terminal-muted);
+}
+
+.zl-signals-bar strong {
+  color: var(--terminal-yellow);
+}
+
+.zl-events-block {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--terminal-line-soft);
+  border-radius: 6px;
+}
+
+.zl-events-block h3 {
+  margin: 2px 0 8px;
+  font-size: 14px;
+}
+
+.zl-source-note {
+  margin: 10px 2px 2px;
+  font-size: 12px;
+}
+
+.ok-text {
+  color: var(--terminal-green, #37b67a);
+}
+
+.warn-text {
+  color: var(--terminal-yellow);
+}

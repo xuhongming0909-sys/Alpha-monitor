@@ -17,7 +17,7 @@
 
 ## 当前 React UI 正式口径
 
-- React 顶级标签固定为 7 个：概览、转债套利、AH 溢价、AB 溢价、LOF 套利、打新申购、自定义监控
+- React 顶级标签固定为 8 个：概览、转债套利、AH 溢价、AB 溢价、LOF 套利、打新申购、zl 折价、自定义监控
 - React 导航与概览明确移除：分红提醒、事件套利、推送设置
 - React 概览页改为分块摘要流，不再承担旧版多模块总表入口
 - React 内容主形态为旧网页端风格的简洁模块表格：布局干净、模块清晰、支持横向滚动
@@ -47,6 +47,7 @@
 | 自定义监控 | 用户自定义套利组合 | `specs/custom-monitor.md` | `data_fetch/custom_monitor/`, `ui/routes/dashboard_routes.js` |
 | 汇率 | 港币/美元人民币汇率 | `specs/exchange-rate.md` | `data_fetch/exchange_rate/`, `ui/routes/dashboard_routes.js` |
 | 转债抢权配售 | 转债抢权配售计算与推送 | `specs/cb-rights-issue.md` | `data_fetch/cb_rights_issue/`, `strategy/cb_rights_issue/` |
+| zl 折价 | zl 折价全市场面板、月频调仓信号、强赎/到期监控 | `specs/zl-discount.md` | `data_fetch/zl_discount/`, `strategy/zl_discount/` |
 | 推送规则 | 推送内容/时间/条件/格式定义 | `specs/push-rules.md` | `notification/scheduler/`, `notification/summary/` |
 | 数据模型 | Dashboard 数据模型定义 | `specs/data-model.md` | 跨模块共享 |
 | API 合同 | 所有对外 API 端点定义 | `specs/api-contract.md` | `ui/routes/` |
@@ -77,6 +78,7 @@
 - `specs/custom-monitor.md`: 自定义监控模块规格、用户配置、套利收益率计算
 - `specs/exchange-rate.md`: 汇率模块规格、港币/美元实时汇率
 - `specs/cb-rights-issue.md`: 转债抢权配售规格、三阶段列表、配售收益计算、独立推送
+- `specs/zl-discount.md`: zl 折价模块规格、MC 理论价、月频调仓信号、强赎/到期监控、独立推送
 - `specs/push-rules.md`: 推送规则：内容/时间/条件/格式定义
 - `specs/data-model.md`: Dashboard 数据模型定义、9 个核心数据对象
 - `specs/api-contract.md`: 所有对外 API 端点定义与合同规则

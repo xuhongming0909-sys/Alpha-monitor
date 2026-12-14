@@ -29,6 +29,8 @@ from data_fetch.merger.fetcher import fetch_merger_snapshot
 from data_fetch.merger.normalizer import normalize_merger_snapshot
 from data_fetch.subscription.fetcher import fetch_bond_subscription_snapshot, fetch_ipo_snapshot
 from data_fetch.subscription.normalizer import normalize_bond_subscription_snapshot, normalize_ipo_snapshot
+from data_fetch.zl_discount.fetcher import fetch_zl_discount_snapshot
+from data_fetch.zl_discount.normalizer import normalize_zl_discount_snapshot
 from shared.market_service import get_single_price, search_stock
 from shared.models.service_result import build_error as shared_build_error, build_success as shared_build_success
 from shared.paths.tool_paths import ensure_scripts_on_path
@@ -41,6 +43,7 @@ from strategy.event_arbitrage.service import build_event_arbitrage_response
 from strategy.lof_iopv.service import build_lof_response
 from strategy.merger.service import build_merger_response
 from strategy.subscription.service import build_subscription_response
+from strategy.zl_discount.service import build_zl_discount_response
 
 ensure_scripts_on_path()
 from fetch_historical_premium import ensure_history_for_code
@@ -108,6 +111,12 @@ def action_cb_rights_issue() -> dict:
     payload = fetch_cb_rights_issue_snapshot()
     records = normalize_cb_rights_issue_snapshot(payload)
     return build_cb_rights_issue_response(payload, records)
+
+
+def action_zl_discount() -> dict:
+    payload = fetch_zl_discount_snapshot()
+    records = normalize_zl_discount_snapshot(payload)
+    return build_zl_discount_response(payload, records)
 
 
 def action_lof_iopv() -> dict:
@@ -191,6 +200,8 @@ def main() -> None:
             dump(action_sync_cb_stock_history(force_full="--force-full" in args[1:]))
         elif action == "cb-rights-issue":
             dump(action_cb_rights_issue())
+        elif action in ("zl-discount", "zl_discount"):
+            dump(action_zl_discount())
         elif action in ("lof-arbitrage", "lof-iopv"):
             dump(action_lof_iopv())
         elif action == "lof-db-sync":

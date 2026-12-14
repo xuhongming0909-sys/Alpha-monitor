@@ -10,6 +10,7 @@ const NAV_TABS = [
   { key: 'ab', label: 'AB' },
   { key: 'lof', label: 'LOF' },
   { key: 'subscription', label: '打新' },
+  { key: 'zldiscount', label: 'zl折价' },
   { key: 'monitor', label: '监控' },
 ];
 
@@ -27,7 +28,6 @@ export default function BottomNav({ activeTab, onChange }) {
             {tab.label}
           </button>
         ))}
-        <span className="bottom-nav-item bottom-nav-item-placeholder" aria-hidden="true" />
       </div>
     </nav>
   );

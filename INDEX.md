@@ -73,6 +73,7 @@
 | `exchange_rate/` | 腾讯 | `fetcher.py`, `normalizer.py` | 港币/美元人民币汇率 |
 | `convertible_bond/` | 集思录 + 东财 | `fetcher.py`, `source.py`, `normalizer.py`, `history_sync.py`, `history_source.py` | 转债套利数据（含理论定价） |
 | `cb_rights_issue/` | 集思录 | `fetcher.py`, `source.py`, `normalizer.py`, `history_source.py` | 转债抢权配售数据 |
+| `zl_discount/` | 新浪转债行情 + 东财条款 + 集思录强赎 | `fetcher.py`, `source.py`, `metrics.py`, `zl_mc.py`, `normalizer.py` | zl 折价数据（含 MC 理论价） |
 | `lof_iopv/` | 东财+Yahoo 5m(美股/期货)+腾讯(A股/港股)+Sina(国内期货) | `fetcher.py`, `source.py`, `fund_classifier.py`, `normalizer.py` | QDII LOF IOPV二分类(指数/主动)数据 |
 | `merger/` | 公告 API | `fetcher.py`, `source.py`, `normalizer.py` | 并购重组公告 |
 | `event_arbitrage/` | 集思录 | `fetcher.py`, `normalizer.py` | 事件驱动套利 |
@@ -92,6 +93,7 @@
 | `ab_premium/` | `service.py`, `service.js` | AB 溢价排名 |
 | `convertible_bond/` | `service.py`, `service.js`, `discount_runtime_store.js` | 双低策略、理论收益率、回售套利、折价策略（买入/卖出/监控） |
 | `cb_rights_issue/` | `service.py` | 抢权配售预期收益计算、阶段判定、入池判断 |
+| `zl_discount/` | `service.py`, `service.js` | zl 折价全量排名、月频调仓（Top10/top3 门槛）、强赎窗/到期门、信号与监控事件 |
 | `lof_iopv/` | `service.py` | QDII LOF IOPV 溢价率排名 |
 | `merger/` | `service.py`, `service.js` | 并购重组 deal 分析、AI 报告生成（DeepSeek） |
 | `event_arbitrage/` | `service.py` | 事件匹配与过滤 |
@@ -122,6 +124,8 @@
 | **摘要服务** | `summary/main_summary.js` | 聚合所有模块生成每日摘要 Markdown |
 | **折价策略提醒** | `alerts/event_alert_service.js` | 实时折价买入/卖出/监控名单推送 |
 | **CB 套利推送** | `cb_arbitrage/service.js` | 转债套利独立推送逻辑 |
+| **zl 折价推送** | `zl_discount/service.js` | zl 折价调仓/事件独立推送逻辑 |
+| **zl 折价样式** | `styles/zl_discount_markdown.js` | zl 折价推送 Markdown 格式化 |
 | **抢权配售推送** | `cb_rights_issue/service.js` | 抢权配售独立推送逻辑 |
 | **LOF 套利推送** | `lof_iopv/service.js` | QDII LOF IOPV 推送逻辑（定时+即时） |
 | **并购报告** | `merger_report/service.js` | 并购 deal 报告推送 |
@@ -230,6 +234,9 @@ React 导航与概览已排除：分红提醒、事件套利、推送设置。
 | 折价策略买入/卖出/监控推送逻辑 | `notification/alerts/event_alert_service.js` |
 | 折价策略状态持久化 | `strategy/convertible_bond/discount_runtime_store.js` |
 | 折价策略业务计算 | `strategy/convertible_bond/service.py` |
+| zl 折价业务计算（排名/调仓/强赎窗） | `strategy/zl_discount/service.py` |
+| zl 折价数据抓取（MC 理论价） | `data_fetch/zl_discount/fetcher.py` |
+| zl 折价推送 | `notification/zl_discount/service.js` |
 | 转债套利数据抓取 | `data_fetch/convertible_bond/fetcher.py` |
 | 转债套利上游 API | `data_fetch/convertible_bond/source.py` |
 | 抢权配售计算 | `strategy/cb_rights_issue/service.py` |
@@ -350,6 +357,11 @@ React 导航与概览已排除：分红提醒、事件套利、推送设置。
 | `data_fetch/custom_monitor/input_reader.py` | 自定义监控输入读取：从运行态 JSON 读取用户组合 |
 | `data_fetch/event_arbitrage/fetcher.py` | 事件套利抓取调度：调用集思录事件 API |
 | `data_fetch/cb_rights_issue/fetcher.py` | 抢权配售抓取调度：调用集思录预案 API |
+| `data_fetch/zl_discount/fetcher.py` | zl 折价抓取调度：合并多源并装配 MC 理论价快照 |
+| `data_fetch/zl_discount/source.py` | zl 折价上游 API：新浪转债行情+东财条款+集思录强赎+正股历史 |
+| `data_fetch/zl_discount/metrics.py` | zl 折价指标计算：条款解析、波动率、MC 理论价与折价评分 |
+| `data_fetch/zl_discount/zl_mc.py` | ZL 折价 MC 定价内核：GBM 路径+赎回/回售状态机+现金流贴现 |
+| `data_fetch/zl_discount/normalizer.py` | zl 折价数据标准化：MC 理论价快照转 Bus 记录 |
 
 
 ### 9.3.1 data_fetch/lof_db/ -- LOF数据库模块
@@ -384,6 +396,8 @@ React 导航与概览已排除：分红提醒、事件套利、推送设置。
 | `strategy/subscription/service.py` | 申购业务计算：申购事件跟踪与状态管理 |
 | `strategy/event_arbitrage/service.py` | 事件套利业务计算：事件匹配与过滤规则 |
 | `strategy/cb_rights_issue/service.py` | 抢权配售业务计算：预期收益、阶段判定、入池判断 |
+| `strategy/zl_discount/service.py` | zl 折价业务计算：全量排名、月频调仓、强赎窗、信号与监控事件 |
+| `strategy/zl_discount/service.js` | zl 折价 Node 适配器：Python 计算结果整形为 API 响应 |
 
 ### 9.4 ui/ — API 与展示层
 
@@ -403,6 +417,7 @@ React 导航与概览已排除：分红提醒、事件套利、推送设置。
 | `ui/src/components/LofCardList.jsx` | LOF 套利简洁模块表格：尽量还原旧网页端表格风格 |
 | `ui/src/components/SubscriptionCardList.jsx` | 打新申购简洁模块表格：尽量还原旧网页端表格风格 |
 | `ui/src/components/RightsIssueCardList.jsx` | 抢权配售简洁模块表格：沪深市场与三阶段切换 |
+| `ui/src/components/ZlDiscountCardList.jsx` | zl 折价面板组件：策略信号区块与全市场折价排名表格 |
 | `ui/src/components/MonitorCardList.jsx` | 自定义监控简洁模块表格：保留编辑删除操作 |
 | `ui/src/components/cardHelpers.jsx` | React 公共格式化与轻量展示积木 |
 | `ui/src/components/cardListHelpers.jsx` | React 历史密集行壳帮助函数 |
@@ -420,6 +435,8 @@ React 导航与概览已排除：分红提醒、事件套利、推送设置。
 | `notification/summary/main_summary.js` | 每日摘要组装：聚合所有模块生成推送 Markdown |
 | `notification/alerts/event_alert_service.js` | 事件告警服务：折价策略买入/卖出/监控实时推送 |
 | `notification/cb_arbitrage/service.js` | 转债套利推送：独立推送逻辑与格式化 |
+| `notification/zl_discount/service.js` | zl 折价推送：调仓与事件推送独立逻辑 |
+| `notification/styles/zl_discount_markdown.js` | zl 折价推送 Markdown 格式：调仓建议与监控事件排版 |
 | `notification/cb_rights_issue/service.js` | 抢权配售推送：独立推送逻辑与格式化 |
 | `notification/lof_iopv/service.js` | QDII LOF IOPV 推送：独立推送逻辑与格式化 |
 | `notification/merger_report/service.js` | 并购报告推送：DeepSeek AI 报告生成与推送 |
@@ -466,6 +483,8 @@ React 导航与概览已排除：分红提醒、事件套利、推送设置。
 | 文件 | 职责摘要 |
 |------|----------|
 | `tests/smoke_check.js` | 冒烟测试：验证服务首页和 health 端点可达 |
+| `tests/test_zl_discount.py` | zl 折价测试：评分/排名/强赎窗/调仓计划/格子预算/MC 估值 |
+| `tests/zl_discount.test.js` | zl 折价测试：Node 适配器、推送 Markdown 与推送服务调度 |
 
 ### 9.9 config/ — 配置文件
 

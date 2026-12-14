@@ -1,0 +1,490 @@
+# AI-SUMMARY: zl 折价业务计算：全量排名、月频调仓、强赎窗、信号与监控事件
+# 对应 INDEX.md §9.3 文件摘要索引
+
+"""zl_discount 策略服务（照 strategy/convertible_bond/service.py 形态：只做业务判断）。
+
+口径移植自 QuantHub strategies/zl_bs_tv_discount 月频终版：
+- 评分=理论价/市价−1，全量排名，Top10
+- 月频调仓=每月最后交易日；补格逐日、替换仅调仓日且 top3 门槛
+- 强赎登记日−10 自然日禁买 / −5 交易日卖出；到期富余 25 交易日
+- 串行格子预算 + 50% 单票帽（任务书要求，QuantHub 源无）
+详见 specs/zl-discount.md §5-§8。
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from shared.config.script_config import get_config
+from shared.models.service_result import build_success
+from shared.runtime.state_registry import create_state_registry
+
+_STATE_KEY = "zl_discount_state"
+
+
+# ---------- 配置与状态 ----------
+
+
+def _strategy_config() -> Dict[str, Any]:
+    return (get_config().get("strategy", {}) or {}).get("zl_discount", {}) or {}
+
+
+def _state_registry():
+    return create_state_registry()
+
+
+def load_state() -> Dict[str, Any]:
+    registry = _state_registry()
+    return registry["read"](_STATE_KEY, f"{_STATE_KEY}.json", {
+        "held": {}, "cash": None, "turnoverHistory": {}, "lastRebalanceDate": None,
+    })
+
+
+def save_state(state: Dict[str, Any]) -> None:
+    registry = _state_registry()
+    registry["write"](_STATE_KEY, f"{_STATE_KEY}.json", state)
+
+
+def _to_float(value: Any) -> Optional[float]:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out and abs(out) != float("inf") else None
+
+
+def _to_date(value: Any) -> Optional[date]:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value or "").strip()[:10]
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+# ---------- 排名 ----------
+
+
+def discount_score(row: Dict[str, Any]) -> Optional[float]:
+    """折价评分=理论价/市价−1；缺理论价/缺价 → None（fail-closed）。"""
+    return _to_float(row.get("discountScore") if row.get("discountScore") is not None else row.get("discount_score"))
+
+
+def rank_all(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """全量排名（score 降序，同分按代码）；无评分行不进排名。"""
+    scored = []
+    for row in rows:
+        score = discount_score(row)
+        if score is None:
+            continue
+        scored.append({"symbol": str(row.get("code") or ""), "score": score,
+                       "price": _to_float(row.get("price")), "row": row})
+    scored.sort(key=lambda x: (-x["score"], x["symbol"]))
+    return scored
+
+
+# ---------- 强赎时间线与到期门 ----------
+
+
+def redeem_timeline(record_date: Optional[date], notice_date: Optional[date],
+                    today: date, calendar: List[date],
+                    buy_ban_days: int = 10, sell_days: int = 5) -> Dict[str, Optional[str]]:
+    """强赎窗口：登记日−10 自然日禁买 / −5 交易日卖出；缺登记日回退公告日（同点起算）。
+
+    不变量：buy_ban_from ≤ sell_from（节假日倒挂时禁买点下移）。
+    """
+    anchor = record_date or notice_date
+    if anchor is None:
+        return {"buyBanFrom": None, "sellFrom": None, "anchorDate": None,
+                "anchorSrc": None}
+    buy_ban_from = anchor - timedelta(days=buy_ban_days)
+    sell_from = _minus_trading_days(anchor, sell_days, calendar)
+    if sell_from and buy_ban_from > sell_from:
+        buy_ban_from = sell_from
+    return {
+        "buyBanFrom": buy_ban_from.isoformat(),
+        "sellFrom": sell_from.isoformat() if sell_from else None,
+        "anchorDate": anchor.isoformat(),
+        "anchorSrc": "record_date" if record_date else "notice_fallback",
+    }
+
+
+def _minus_trading_days(anchor: date, n: int, calendar: List[date]) -> Optional[date]:
+    if not calendar:
+        d = anchor
+        left = n
+        while left > 0:
+            d -= timedelta(days=1)
+            if d.weekday() < 5:
+                left -= 1
+        return d
+    earlier = [d for d in calendar if d < anchor]
+    if len(earlier) < n:
+        return None
+    return earlier[-n]
+
+
+def trading_days_until(target: date, today: date, calendar: List[date]) -> int:
+    """今天到 target 的剩余交易日数（日历内精确计数，日历外按工作日近似接续）。"""
+    if target <= today:
+        return 0
+    if calendar:
+        covered = [d for d in calendar if today < d <= target]
+        horizon = max(calendar)
+        if target > horizon:
+            extra_days = (target - horizon).days
+            return len(covered) + max(1, int(extra_days * 5 / 7))
+        return len(covered)
+    days = (target - today).days
+    return max(1, int(days * 5 / 7))
+
+
+# ---------- 可买否 ----------
+
+
+def evaluate_buyable(row: Dict[str, Any], timeline: Dict[str, Optional[str]],
+                     today: date, calendar: List[date], cfg: Dict[str, Any],
+                     avg_turnover_wan: Optional[float]) -> Tuple[bool, str]:
+    """可买否判定（specs/zl-discount.md §8）；返回 (buyable, reason)。"""
+    if discount_score(row) is None:
+        return False, row.get("invalidReason") or "NO_THEORY"
+    if row.get("redeemActive") and timeline.get("sellFrom") and today.isoformat() >= timeline["sellFrom"]:
+        return False, "REDEEM_SELL_WINDOW"
+    if row.get("redeemActive") and timeline.get("buyBanFrom") and today.isoformat() >= timeline["buyBanFrom"]:
+        return False, "REDEEM_BAN"
+    if row.get("redeemActive"):
+        return False, "REDEEM_ACTIVE"
+    maturity = _to_date(row.get("maturityDate"))
+    min_remaining = int(cfg.get("min_remaining_days", 25))
+    if maturity is None or trading_days_until(maturity, today, calendar) < min_remaining:
+        return False, "MATURITY_NEAR"
+    if row.get("isSt"):
+        return False, "ST"
+    transfer_start = _to_date(row.get("transferStartDate"))
+    if transfer_start and transfer_start > today:
+        return False, "NOT_CONVERT_PERIOD"
+    min_turnover = _to_float(cfg.get("min_avg_turnover_wan", 20))
+    if avg_turnover_wan is None or (min_turnover is not None and avg_turnover_wan < min_turnover):
+        return False, "LIQUIDITY"
+    return True, "OK"
+
+
+def _avg_turnover_wan(row: Dict[str, Any], state: Dict[str, Any]) -> Optional[float]:
+    """10 日均转债成交额（万元）；样本不足用可用日均值，全缺 → None。"""
+    code = str(row.get("code") or "")
+    today_yi = _to_float(row.get("turnoverAmountYi"))
+    today_wan = today_yi * 1e4 if today_yi is not None else None
+    history = (state.get("turnoverHistory") or {}).get(code) or []
+    history_vals = [float(str(v).split(":")[1]) for v in history if ":" in str(v)]
+    samples = ([today_wan] if today_wan is not None else []) + history_vals
+    if not samples:
+        return None
+    return sum(samples[-10:]) / len(samples[-10:])
+
+
+def _record_turnover(state: Dict[str, Any], rows: List[Dict[str, Any]]) -> None:
+    """转债日成交额滚动缓存（"日期:万元"，留 30 日），供 10 日均值门使用。"""
+    history = state.setdefault("turnoverHistory", {})
+    today_key = date.today().isoformat()
+    for row in rows:
+        code = str(row.get("code") or "")
+        today_yi = _to_float(row.get("turnoverAmountYi"))
+        if not code or today_yi is None:
+            continue
+        entries = [v for v in (history.get(code) or []) if not str(v).startswith(today_key)]
+        entries.append(f"{today_key}:{today_yi * 1e4:.2f}")
+        history[code] = entries[-30:]
+
+
+# ---------- 调仓计划（QuantHub build_rebalance_plan 移植 + 50% 单票帽） ----------
+
+
+def _round_lot(qty: float, lot_size: int = 10) -> int:
+    return int(max(0, qty) // lot_size * lot_size)
+
+
+def _size_buy_queue(queue: List[str], fallback: List[str], price_map: Dict[str, float],
+                    deploy: float, reserve: float, max_single_ratio: float) -> Tuple[Dict[str, int], List[str]]:
+    """串行格子预算（QuantHub _size_buy_queue 移植）+ 50% 单票帽。"""
+    buy_qty: Dict[str, int] = {}
+    skipped: List[str] = []
+    queue = list(queue)
+    fallback = list(fallback)
+    remaining = deploy
+    cap = deploy * max_single_ratio if max_single_ratio > 0 else float("inf")
+    while queue:
+        budget_k = min(max(remaining - reserve, 0.0) / len(queue), cap)
+        symbol = queue.pop(0)
+        price = price_map.get(symbol)
+        qty = _round_lot(budget_k / price) if price and price > 0 else 0
+        if qty < 10:
+            skipped.append(symbol)
+            if fallback:
+                queue.append(fallback.pop(0))
+            continue
+        buy_qty[symbol] = qty
+        remaining -= qty * (price or 0.0)
+    return buy_qty, skipped
+
+
+def is_rebalance_day(day: date, calendar: List[date], freq: str = "monthly") -> bool:
+    """调仓日判定（QuantHub is_rebalance_day）：monthly=每月最后交易日。
+
+    日历未覆盖该月时退化为"月末最后工作日"近似（防跨年日历缺年导致永不调仓）。
+    """
+    if freq not in ("monthly",):
+        raise ValueError(f"freq 暂只支持 monthly，收到 {freq!r}")
+    month_days = [d for d in calendar if d.year == day.year and d.month == day.month]
+    if month_days:
+        return day in month_days and day == max(month_days)
+    if day.weekday() >= 5:
+        return False
+    nxt = day + timedelta(days=1)
+    while nxt.month == day.month:
+        if nxt.weekday() < 5:
+            return False
+        nxt += timedelta(days=1)
+    return True
+
+
+def build_rebalance_plan(ranked: List[Dict[str, Any]], held: Dict[str, int], available_cash: float,
+                         today: date, calendar: List[date], cfg: Dict[str, Any],
+                         eligible_codes: Optional[set] = None,
+                         forced_sell: Optional[List[str]] = None) -> Dict[str, Any]:
+    """调仓计划：相位A 补格（逐日，无门槛）+ 相位B 替换（仅调仓日，top3 门槛）+ 强赎加急卖出。
+
+    eligible_codes=可买候选集（买入选单只从可买券取）；forced_sell=持仓中强赎卖出窗的加急卖出。
+    """
+    target_num = int(cfg.get("target_num", 10))
+    top_k = int(cfg.get("top_k_replace", 3))
+    reserve = _to_float(cfg.get("reserve_cash", 500)) or 0.0
+    max_single_ratio = _to_float(cfg.get("max_single_name_ratio", 0.5)) or 0.0
+    freq = str(cfg.get("freq", "monthly"))
+    rebal = is_rebalance_day(today, calendar, freq)
+
+    forced_sell = list(forced_sell or [])
+    price_map = {x["symbol"]: x["price"] for x in ranked}
+    score_map = {x["symbol"]: x["score"] for x in ranked}
+    held = {str(k): int(v) for k, v in (held or {}).items() if int(v) > 0}
+    held_eff = {s: q for s, q in held.items() if s not in set(forced_sell)}
+    pool = [
+        x for x in ranked
+        if x["symbol"] not in held and (eligible_codes is None or x["symbol"] in eligible_codes)
+    ]
+
+    n_fill = max(0, target_num - len(held_eff))
+    buy_symbols = [x["symbol"] for x in pool[:n_fill]]
+    sell_symbols = list(forced_sell)
+
+    if rebal:
+        eff = {s: score_map.get(s, float("-inf")) for s in held_eff}
+        for s in buy_symbols:
+            eff[s] = score_map.get(s, float("-inf"))
+        for x in pool[len(buy_symbols):]:
+            seq = sorted(eff.values(), reverse=True)
+            bar = seq[top_k - 1] if len(seq) >= top_k else (seq[-1] if seq else float("-inf"))
+            if not (x["score"] > bar):
+                break
+            out_candidates = {s: v for s, v in eff.items() if s not in set(buy_symbols)}
+            if not out_candidates:
+                break
+            out_sym = min(out_candidates, key=lambda s: (out_candidates[s], s))
+            del eff[out_sym]
+            sell_symbols.append(out_sym)
+            buy_symbols.append(x["symbol"])
+            eff[x["symbol"]] = x["score"]
+
+    sell_proceeds = sum(held.get(s, 0) * (price_map.get(s) or 0.0) for s in sell_symbols)
+    deploy_cash = (available_cash + sell_proceeds) * float(cfg.get("max_pos_ratio", 1.0))
+    fallback = [x["symbol"] for x in pool[len(buy_symbols):len(buy_symbols) + int(cfg.get("reserve_num", 10))]]
+    buy_qty, skipped = _size_buy_queue(buy_symbols, fallback, price_map, deploy_cash, reserve,
+                                       max_single_ratio)
+    final_set = (set(held_eff) - set(sell_symbols)) | set(buy_symbols)
+    target_symbols = [x["symbol"] for x in ranked if x["symbol"] in final_set]
+    target_symbols += sorted(final_set - set(target_symbols))
+
+    buy_window = str(cfg.get("buy_time", "14:53"))[:5]
+    sell_window = str(cfg.get("sell_time", "14:51"))[:5]
+    return {
+        "isRebalanceDay": rebal,
+        "freq": freq,
+        "target": target_symbols,
+        "buy": buy_symbols,
+        "sell": sell_symbols,
+        "buyQty": buy_qty,
+        "skipped": skipped,
+        "fallback": fallback,
+        "budgetEachYuan": (deploy_cash - reserve) / len(buy_symbols) if buy_symbols else 0.0,
+        "deployCashYuan": deploy_cash,
+        "reserveCashYuan": reserve,
+        "maxSingleRatio": max_single_ratio,
+        "sellWindow": sell_window,
+        "buyWindow": buy_window,
+    }
+
+
+# ---------- 监控事件 ----------
+
+
+def build_events(rows: List[Dict[str, Any]], timelines: Dict[str, Dict[str, Optional[str]]],
+                 today: date, calendar: List[date], cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """监控事件（常显）：强赎卖出窗/禁买窗/到期临近；全市场清单，上限 50 条。"""
+    min_remaining = int(cfg.get("min_remaining_days", 25))
+    events: List[Dict[str, Any]] = []
+    for row in rows:
+        code = str(row.get("code") or "")
+        if not code:
+            continue
+        timeline = timelines.get(code, {})
+        maturity = _to_date(row.get("maturityDate"))
+        candidates: List[Dict[str, Any]] = []
+        if row.get("redeemActive") and timeline.get("sellFrom") and today.isoformat() >= timeline["sellFrom"]:
+            candidates.append({"type": "redeem_sell", "date": timeline["sellFrom"],
+                               "note": f"强赎卖出窗：登记日{timeline.get('anchorDate')}−5 交易日起加急卖出"})
+        elif row.get("redeemActive") and timeline.get("buyBanFrom") and today.isoformat() >= timeline["buyBanFrom"]:
+            candidates.append({"type": "redeem_buy_ban", "date": timeline["buyBanFrom"],
+                               "note": f"强赎禁买窗：登记日{timeline.get('anchorDate')}−10 自然日起禁买"})
+        if maturity and maturity > today and not candidates \
+                and trading_days_until(maturity, today, calendar) < min_remaining:
+            candidates.append({"type": "maturity_warning", "date": maturity.isoformat(),
+                               "note": f"到期富余不足 {min_remaining} 交易日，禁买"})
+        for event in candidates:
+            events.append({
+                "type": event["type"], "code": code,
+                "bondName": str(row.get("bondName") or ""),
+                "date": event["date"], "note": event["note"],
+            })
+    return events[:50]
+
+
+# ---------- 主入口 ----------
+
+
+def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
+    """Bus 记录 + 快照 payload → 对外响应（rows 全市场 + signals + events + meta）。"""
+    if not payload or payload.get("success") is False:
+        return payload or build_success([])
+
+    cfg = _strategy_config()
+    today = _to_date(payload.get("tradeDate")) or date.today()
+    calendar = [str(d)[:10] for d in payload.get("tradeCalendar") or []]
+    rows = [dict(record.get("raw") or {}) for record in bus_records if record.get("status") == "ok"]
+
+    ranked = rank_all(rows)
+    rank_map = {x["symbol"]: i + 1 for i, x in enumerate(ranked)}
+
+    state = load_state()
+    if state.get("cash") is None:
+        state["cash"] = _to_float(cfg.get("virtual_capital", 100000)) or 100000.0
+    _record_turnover(state, rows)
+
+    held = dict(state.get("held") or {})
+    cal_dates = [date.fromisoformat(d) for d in calendar] if calendar else []
+
+    timelines: Dict[str, Dict[str, Optional[str]]] = {}
+    buyable_map: Dict[str, Tuple[bool, str]] = {}
+    for row in rows:
+        code = str(row.get("code") or "")
+        timelines[code] = redeem_timeline(
+            _to_date(row.get("redeemRecordDate")), _to_date(row.get("redeemNoticeDate")),
+            today, cal_dates,
+            buy_ban_days=int(cfg.get("buy_ban_days", 10)),
+            sell_days=int(cfg.get("sell_days", 5)),
+        )
+        buyable_map[code] = evaluate_buyable(row, timelines[code], today, cal_dates,
+                                             cfg, _avg_turnover_wan(row, state))
+
+    eligible_codes = {code for code, (ok, _) in buyable_map.items() if ok}
+    forced_sell = [
+        code for code in held
+        if buyable_map.get(code, (False, ""))[1] == "REDEEM_SELL_WINDOW"
+    ]
+    plan = build_rebalance_plan(ranked, held, float(state["cash"]), today, cal_dates, cfg,
+                                eligible_codes=eligible_codes, forced_sell=forced_sell)
+
+    target_set = set(plan["target"])
+    out_rows = []
+    for row in rows:
+        code = str(row.get("code") or "")
+        timeline = timelines.get(code, {})
+        buyable, reason = buyable_map.get(code, (False, "NO_THEORY"))
+        out_rows.append({
+            **row,
+            "rank": rank_map.get(code),
+            "buyable": bool(buyable),
+            "buyableReason": reason,
+            "inTarget": code in target_set,
+            "heldQty": held.get(code, 0),
+            "buyBanFrom": timeline.get("buyBanFrom"),
+            "sellFrom": timeline.get("sellFrom"),
+        })
+    out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
+
+    events = build_events(rows, timelines, today, cal_dates, cfg)
+
+    signals = {
+        "isRebalanceDay": plan["isRebalanceDay"],
+        "nextRebalanceDate": _next_rebalance_date(today, calendar),
+        "freq": plan["freq"],
+        "target": [{
+            "symbol": s,
+            "bondName": next((r.get("bondName") for r in rows if str(r.get("code")) == s), ""),
+            "price": next((r.get("price") for r in rows if str(r.get("code")) == s), None),
+            "score": next((x["score"] for x in ranked if x["symbol"] == s), None),
+            "qty": plan["buyQty"].get(s, held.get(s, 0)),
+            "budgetYuan": round((plan["budgetEachYuan"]), 2) if s in plan["buyQty"] else None,
+        } for s in plan["target"]],
+        "buy": [{"symbol": s, "qty": plan["buyQty"].get(s, 0),
+                 "price": next((x["price"] for x in ranked if x["symbol"] == s), None)} for s in plan["buy"]],
+        "sell": [{"symbol": s, "qty": held.get(s, 0),
+                  "price": next((x["price"] for x in ranked if x["symbol"] == s), None)} for s in plan["sell"]],
+        "skipped": plan["skipped"],
+        "budgetEachYuan": round(plan["budgetEachYuan"], 2),
+        "deployCashYuan": round(plan["deployCashYuan"], 2),
+        "reserveCashYuan": round(plan["reserveCashYuan"], 2),
+        "cashYuan": round(float(state["cash"]), 2),
+    }
+
+    # 虚拟盘落账：卖出入金、买入出金、持仓切换（监控口径自动落账）
+    cash = float(state["cash"])
+    for item in signals["sell"]:
+        cash += item["qty"] * (item["price"] or 0.0)
+        held.pop(item["symbol"], None)
+    for item in signals["buy"]:
+        cash -= item["qty"] * (item["price"] or 0.0)
+        held[item["symbol"]] = item["qty"]
+    state["held"] = held
+    state["cash"] = cash
+    state["lastRebalanceDate"] = today.isoformat() if plan["isRebalanceDay"] else state.get("lastRebalanceDate")
+    save_state(state)
+
+    meta = {
+        "model": "zl_mc_paper",
+        "nPaths": (payload.get("stats") or {}).get("nPaths"),
+        "rRf": (payload.get("stats") or {}).get("rRf"),
+        "invalidCounts": (payload.get("stats") or {}).get("invalidCounts", {}),
+        "syncStats": payload.get("syncStats"),
+        "sourceNotes": [
+            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
+            "票息=COUPON_IR 恒定年率近似；强赎登记日=集思录最后转股日，缺回退公告日",
+            "调仓日=每月最后交易日（QuantHub 月频终版口径）",
+        ],
+    }
+    return build_success(
+        {"rows": out_rows, "signals": signals, "events": events, "meta": meta},
+        updateTime=payload.get("updateTime"),
+        source=payload.get("source"),
+        tradeDate=payload.get("tradeDate"),
+    )
+
+
+def _next_rebalance_date(today: date, calendar: List[str]) -> Optional[str]:
+    future = [d for d in calendar if d >= today.isoformat()]
+    for d in future:
+        if is_rebalance_day(date.fromisoformat(d), [date.fromisoformat(x) for x in calendar], "monthly"):
+            return d
+    return None

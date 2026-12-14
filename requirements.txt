@@ -1,0 +1,14 @@
+# Python 依赖（部署链 update_from_github.sh 安装；按代码真实 import + PDF 解析合同整理）
+akshare
+numpy
+pandas
+scipy
+numba
+requests
+urllib3
+PyYAML
+httpx
+PyMuPDF
+pdfplumber
+pdfminer.six
+pypdf
