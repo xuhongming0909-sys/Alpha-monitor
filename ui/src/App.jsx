@@ -461,7 +461,7 @@ function PremiumOverview({ title, rows, peerCodeKey, onClick }) {
   );
 }
 
-function ConvertiblePage({ rows, smallRows, rightsIssueData, searchQuery }) {
+function ConvertiblePage({ rows, smallRows, rightsIssueData, zlDiscountData = {}, zlUpdatedAt = '', zlError = '', searchQuery }) {
   const [subTab, setSubTab] = React.useState('main');
   const riRows = toArray(rightsIssueData?.sourceRows);
   const discountRows = sortByNumber(
@@ -492,6 +492,7 @@ function ConvertiblePage({ rows, smallRows, rightsIssueData, searchQuery }) {
           { key: 'theoretical', label: `理论折价 (${theoreticalRows.length})` },
           { key: 'small', label: `小额刚兑 (${smallRows.length})` },
           { key: 'rights', label: `抢权配售 (${riRows.length})` },
+          { key: 'zl', label: `zl 折价 (${toArray(zlDiscountData.rows).length})` },
         ].map((tab) => (
           <button key={tab.key} type="button" className={`tab-button ${subTab === tab.key ? 'active' : ''}`} onClick={() => setSubTab(tab.key)}>
             {tab.label}
@@ -502,6 +503,15 @@ function ConvertiblePage({ rows, smallRows, rightsIssueData, searchQuery }) {
       {subTab === 'discount' && <ConvertibleCardList title="折价套利" eyebrow="CB DISCOUNT" rows={discountRows} searchQuery={searchQuery} variant="discount" />}
       {subTab === 'theoretical' && <ConvertibleCardList title="理论折价套利" eyebrow="THEORETICAL DISCOUNT" rows={theoreticalRows} searchQuery={searchQuery} variant="theoretical" />}
       {subTab === 'small' && <ConvertibleCardList title="小额刚兑" eyebrow="SMALL REDEMPTION" rows={sortedSmallRows} searchQuery={searchQuery} variant="small_redemption" />}
+      {subTab === 'zl' && (
+        <ZlDiscountCardList
+          rows={toArray(zlDiscountData.rows)}
+          signals={zlDiscountData.signals || {}}
+          updateTime={zlUpdatedAt}
+          searchQuery={searchQuery}
+          loadError={zlError}
+        />
+      )}
       {subTab === 'rights' && <RightsIssueCardList rows={riRows} searchQuery={searchQuery} />}
     </>
   );
@@ -677,22 +687,11 @@ function App() {
           <>
             {activeTab !== 'overview' ? <SearchBar value={searchQuery} onChange={setSearchQuery} /> : null}
             {activeTab === 'overview' && <OverviewPage resources={resources} onNavigate={setActiveTab} />}
-            {activeTab === 'convertible' && <ConvertiblePage rows={cbRows} smallRows={smallRedemptionRows} rightsIssueData={cbRightsIssueData} searchQuery={searchQuery} />}
+            {activeTab === 'convertible' && <ConvertiblePage rows={cbRows} smallRows={smallRedemptionRows} rightsIssueData={cbRightsIssueData} zlDiscountData={zlDiscountData} zlUpdatedAt={state.updatedAt} zlError={resources?.zlDiscount?.error || ''} searchQuery={searchQuery} />}
             {activeTab === 'ah' && <AhCardList rows={ahRows} searchQuery={searchQuery} />}
             {activeTab === 'ab' && <AbCardList rows={abRows} searchQuery={searchQuery} />}
             {activeTab === 'lof' && <LofCardList rows={lofRows} searchQuery={searchQuery} onRefresh={state.refreshLof} />}
             {activeTab === 'subscription' && <SubscriptionCardList rows={subscriptionRows} searchQuery={searchQuery} />}
-            {activeTab === 'zldiscount' && (
-              <ZlDiscountCardList
-                rows={toArray(zlDiscountData.rows)}
-                signals={zlDiscountData.signals || {}}
-                events={toArray(zlDiscountData.events)}
-                meta={zlDiscountData.meta || {}}
-                updateTime={state.updatedAt}
-                searchQuery={searchQuery}
-                loadError={resources?.zlDiscount?.error || ''}
-              />
-            )}
             {activeTab === 'monitor' && <MonitorPage rows={monitorRows} searchQuery={searchQuery} onRefresh={state.reload} />}
           </>
         ) : (

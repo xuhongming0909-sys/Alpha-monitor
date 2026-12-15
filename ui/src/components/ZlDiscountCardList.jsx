@@ -1,156 +1,113 @@
-// AI-SUMMARY: zl 折价面板组件：策略信号区块与全市场折价排名表格
-// 对应 INDEX.md §9.3 文件摘要索引
+// AI-SUMMARY: zl 折价面板组件（单表合并版）：摘要行+全市场折价排名一张表，信号/退出状态就地标注
+// 对应 INDEX.md §9.3 文件摘要索引；风格延续 ConvertibleCardList/SimpleDataTable
 
 import React from 'react';
 import SimpleDataTable from './SimpleDataTable.jsx';
 import {
-  EmptyState,
-  SectionPanel,
   formatDate,
   formatNumber,
-  formatPercent,
   pickText,
   rowMatchesQuery,
   signedClass,
   toNumber,
 } from './cardHelpers.jsx';
 
-function pctFromScore(value) {
+function priceText(value) {
   const num = toNumber(value);
-  return num === null ? null : num * 100;
+  return num === null ? '--' : num.toFixed(2);
 }
 
-function renderScore(row) {
-  const pct = pctFromScore(row.discountScore);
-  return pct === null ? '--' : `${pct.toFixed(2)}%`;
+function scoreText(value) {
+  const num = toNumber(value);
+  if (num === null) return '--';
+  const pct = num * 100;
+  return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+}
+
+function renderSignal(row, signalSets) {
+  const parts = [];
+  if (row.heldQty > 0) parts.push(<span key="h" className="ok-text">★持仓</span>);
+  else if (row.inTarget) parts.push(<span key="t" className="ok-text">★Top10</span>);
+  if (signalSets.buy.has(String(row.code))) parts.push(<span key="b" className="ok-text">↑调入</span>);
+  if (signalSets.sell.has(String(row.code))) parts.push(<span key="s" className="is-down">↓调出</span>);
+  return parts.length ? <span className="zl-signal-tags">{parts.reduce((acc, p, i) => (i ? [...acc, ' ', p] : [p]), [])}</span> : <span className="muted">—</span>;
+}
+
+function renderExit(row) {
+  const redeemActive = row.redeemActive || String(row.forceRedeemStatus || '').startsWith('已公告强赎');
+  if (redeemActive) {
+    const lastTrade = pickText(row.redeemLastTradeDate, '');
+    return <span className="risk-text">强赎{lastTrade ? ` · 末日 ${lastTrade.slice(5)}` : ''}</span>;
+  }
+  const days = toNumber(row.remainingDays);
+  if (days !== null && days <= 30) {
+    return <span className="warn-text">到期 · {formatDate(row.maturityDate)}</span>;
+  }
+  return <span className="muted">正常</span>;
 }
 
 function renderBuyable(row) {
   if (row.buyable) return <span className="ok-text">可买</span>;
-  return <span className="muted">{pickText(row.buyableReason, '不可买')}</span>;
-}
-
-function renderRedeemStatus(row) {
-  if (row.redeemActive) return <span className="warn-text">已公告强赎</span>;
-  return pickText(row.forceRedeemStatus, '未触发');
+  return <span className="muted">{pickText(row.buyableReason, '否')}</span>;
 }
 
 const SEARCH_FIELDS = ['bondName', 'code', 'stockName', 'stockCode'];
 
-function marketColumns() {
+function zlColumns(signalSets) {
   return [
     { key: 'rank', label: '排名', numeric: true, render: (row) => row.rank ?? '--' },
     { key: 'bondName', label: '转债', render: (row) => pickText(row.bondName) },
     { key: 'code', label: '代码', render: (row) => <span className="mono">{pickText(row.code)}</span> },
-    { key: 'price', label: '转债价', numeric: true, render: (row) => formatNumber(row.price) },
-    { key: 'changePercent', label: '涨跌', numeric: true, className: (row) => signedClass(row.changePercent), render: (row) => formatPercent(row.changePercent) },
+    { key: 'price', label: '转债价', numeric: true, render: (row) => priceText(row.price) },
+    { key: 'changePercent', label: '涨跌', numeric: true, className: (row) => signedClass(row.changePercent), render: (row) => (toNumber(row.changePercent) === null ? '--' : `${row.changePercent >= 0 ? '+' : ''}${row.changePercent.toFixed(2)}%`) },
     { key: 'stockName', label: '正股', render: (row) => pickText(row.stockName) },
-    { key: 'stockPrice', label: '正股价', numeric: true, render: (row) => formatNumber(row.stockPrice) },
-    { key: 'convertPrice', label: '转股价', numeric: true, render: (row) => formatNumber(row.convertPrice) },
-    { key: 'theoryPrice', label: '理论价', numeric: true, render: (row) => formatNumber(row.theoryPrice) },
-    { key: 'discountScore', label: '折价率(评分)', numeric: true, className: (row) => signedClass(pctFromScore(row.discountScore)), render: (row) => renderScore(row) },
-    { key: 'forceRedeemStatus', label: '强赎状态', render: (row) => renderRedeemStatus(row) },
-    { key: 'maturityDate', label: '到期日', render: (row) => formatDate(row.maturityDate) },
-    { key: 'buyable', label: '可买否', render: (row) => renderBuyable(row) },
+    { key: 'stockPrice', label: '正股价', numeric: true, render: (row) => priceText(row.stockPrice) },
+    { key: 'convertPrice', label: '转股价', numeric: true, render: (row) => priceText(row.convertPrice) },
+    { key: 'theoryPrice', label: '理论价', numeric: true, render: (row) => priceText(row.theoryPrice) },
+    { key: 'discountScore', label: '折价率', numeric: true, className: (row) => signedClass(toNumber(row.discountScore) ?? 0), render: (row) => scoreText(row.discountScore) },
+    { key: 'signal', label: '信号', render: (row) => renderSignal(row, signalSets) },
+    { key: 'exitStatus', label: '退出状态', render: renderExit },
+    { key: 'buyable', label: '可买否', render: renderBuyable },
   ];
 }
 
-function targetColumns() {
-  return [
-    { key: 'symbol', label: '代码', render: (row) => <span className="mono">{pickText(row.symbol)}</span> },
-    { key: 'bondName', label: '转债', render: (row) => pickText(row.bondName) },
-    { key: 'price', label: '现价', numeric: true, render: (row) => formatNumber(row.price) },
-    { key: 'score', label: '评分', numeric: true, className: (row) => signedClass(pctFromScore(row.score)), render: (row) => {
-      const pct = pctFromScore(row.score);
-      return pct === null ? '--' : `${pct.toFixed(2)}%`;
-    } },
-    { key: 'qty', label: '建议张数', numeric: true, render: (row) => formatNumber(row.qty) },
-    { key: 'budgetYuan', label: '格预算(元)', numeric: true, render: (row) => formatNumber(row.budgetYuan) },
-  ];
-}
-
-function buildSideText(items, prefix) {
-  if (!items.length) return '无';
-  return items.map((item) => `${prefix}${pickText(item.symbol)}${item.qty ? `×${item.qty}` : ''}`).join('、');
-}
-
-function SignalsPanel({ signals, events, meta, updateTime }) {
-  const target = Array.isArray(signals?.target) ? signals.target : [];
-  const buy = Array.isArray(signals?.buy) ? signals.buy : [];
-  const sell = Array.isArray(signals?.sell) ? signals.sell : [];
-  const eventList = Array.isArray(events) ? events : [];
-
-  return (
-    <SectionPanel
-      eyebrow="ZL STRATEGY"
-      title="月频调仓信号"
-      count={`${pickText(signals?.nextRebalanceDate, '--')} 前有效`}
-    >
-      <div className="zl-signals-bar">
-        <span>调仓日：<strong>{signals?.isRebalanceDay ? '是' : '否'}</strong></span>
-        <span>调入：{buildSideText(buy, '＋')}</span>
-        <span>调出：{buildSideText(sell, '－')}</span>
-        <span className="mono muted">现金 {formatNumber(signals?.cashYuan)} 元</span>
-        <span className="mono muted">数据 {pickText(updateTime, '--')}</span>
-      </div>
-      {target.length ? (
-        <SimpleDataTable
-          eyebrow="TARGET TOP10"
-          title="目标持仓"
-          columns={targetColumns()}
-          rows={target}
-          count={`${target.length} 只`}
-        />
-      ) : (
-        <EmptyState text="暂无目标持仓（等待评分数据）" />
-      )}
-      {eventList.length ? (
-        <div className="zl-events-block">
-          <p className="eyebrow">MONITOR EVENTS</p>
-          <h3>监控事件（{eventList.length}）</h3>
-          {eventList.slice(0, 20).map((event) => (
-            <div key={`${event.type}-${event.code}`} className="best-item">
-              <span className={`today-stage ${event.type === 'redeem_sell' ? 'is-down' : event.type === 'redeem_buy_ban' ? 'is-up' : 'is-flat'}`}>
-                {event.type === 'redeem_sell' ? '强赎卖出' : event.type === 'redeem_buy_ban' ? '强赎禁买' : '到期临近'}
-              </span>
-              <span className="best-name">{pickText(event.bondName)} <span className="mono muted">{pickText(event.code)}</span></span>
-              <span className="best-metric mono">{formatDate(event.date)}</span>
-              <span className="best-value">{pickText(event.note, '')}</span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <EmptyState text="暂无强赎/到期监控事件" />
-      )}
-      {meta?.sourceNotes?.length ? (
-        <p className="zl-source-note muted">口径：{meta.sourceNotes.join('；')}</p>
-      ) : null}
-    </SectionPanel>
-  );
-}
-
-export default function ZlDiscountCardList({ rows = [], signals = {}, events = [], meta = {}, updateTime = '', searchQuery = '', loadError = '' }) {
+export default function ZlDiscountCardList({ rows = [], signals = {}, updateTime = '', searchQuery = '', loadError = '' }) {
   const visibleRows = rows.filter((row) => rowMatchesQuery(row, searchQuery, SEARCH_FIELDS));
+  const signalSets = {
+    buy: new Set((Array.isArray(signals?.buy) ? signals.buy : []).map((x) => String(x.symbol ?? x))),
+    sell: new Set((Array.isArray(signals?.sell) ? signals.sell : []).map((x) => String(x.symbol ?? x))),
+  };
+  const eventsCount = rows.filter((r) => r.redeemActive || (toNumber(r.remainingDays) !== null && toNumber(r.remainingDays) <= 30)).length;
+
   if (loadError) {
     return (
       <section className="terminal-panel loading-panel">
         <p className="eyebrow">ZL DISCOUNT</p>
-        <h2>数据加载失败</h2>
-        <p className="error-strip">zl 折价接口异常：{loadError}。可能是大包传输中断或抓取失败，请点击右上角「刷新」重试；持续失败请查看服务日志。</p>
+        <p className="muted">数据加载失败：{loadError}</p>
       </section>
     );
   }
+
   return (
-    <div>
-      <SignalsPanel signals={signals} events={events} meta={meta} updateTime={updateTime} />
+    <section className="terminal-panel main-table-panel">
+      <div className="panel-head compact-head">
+        <div>
+          <p className="eyebrow">ZL DISCOUNT</p>
+          <h2>zl 折价（{visibleRows.length} 只）</h2>
+        </div>
+        <div className="zl-signals-bar compact">
+          <span>调仓日：<strong>{signals?.isRebalanceDay ? '是' : '否'}</strong></span>
+          <span>下次：<strong>{pickText(signals?.nextRebalanceDate, '--')}</strong></span>
+          <span>现金：<strong className="mono">{formatNumber(signals?.cashYuan)}</strong> 元</span>
+          {eventsCount > 0 && <span className="risk-text">风险事件 {eventsCount}</span>}
+          <span className="mono muted">{updateTime ? updateTime.slice(5, 16).replace('T', ' ') : ''}</span>
+        </div>
+      </div>
       <SimpleDataTable
-        eyebrow="ZL DISCOUNT MARKET"
-        title="全市场 zl 折价面板"
-        columns={marketColumns()}
+        columns={zlColumns(signalSets)}
         rows={visibleRows}
-        count={`${visibleRows.length} 只`}
-        emptyText="暂无数据（评分数据未就绪或抓取失败，请点刷新重试）"
+        emptyText="暂无数据"
       />
-    </div>
+    </section>
   );
 }
