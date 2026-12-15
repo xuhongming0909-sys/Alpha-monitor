@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -28,7 +27,6 @@ REQUEST_TIMEOUT = 20
 EASTMONEY_DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 EASTMONEY_QUOTE_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 JSL_REDEEM_URL = "https://www.jisilu.cn/data/cbnew/redeem_list/"
-JSL_CB_LIST_URL = "https://www.jisilu.cn/data/cbnew/cb_list_new/"
 # 正股资产负债表（东财 F10），口径与「小额刚兑」一致：现金=广义现金科目合计，有息负债=有息负债科目合计
 EM_F10_INDEX_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/Index"
 EM_F10_DATES_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/zcfzbDateAjaxNew"
@@ -182,7 +180,12 @@ def fetch_cov_basic_map() -> Dict[str, Dict[str, Any]]:
                 "isRedeem": str(row.get("IS_REDEEM") or "").strip() or None,
                 "noticeDateSh": _to_date_str(row.get("NOTICE_DATE_SH")),
                 "noticeDateHs": _to_date_str(row.get("NOTICE_DATE_HS")),
-            }
+                # 强赎执行价/执行日/赎回登记日（集思录缺失时作为强赎价与最后交易日兜底）
+                "executePriceSh": _to_float(row.get("EXECUTE_PRICE_SH")),
+                "executePriceHs": _to_float(row.get("EXECUTE_PRICE_HS")),
+                "executeStartDateSh": _to_date_str(row.get("EXECUTE_START_DATESH")),
+                "executeStartDateHs": _to_date_str(row.get("EXECUTE_START_DATEHS")),
+                "recordDateSh": _to_date_str(row.get("RECORD_DATE_SH")),            }
         pages = int((payload.get("result") or {}).get("pages") or 0)
         if pages and page >= pages:
             break
@@ -302,66 +305,64 @@ def fetch_redeem_events() -> Dict[str, Dict[str, Any]]:
     return out
 
 
-# ---------- 集思录可转债列表（剩余规模/剩余年限/强赎日） ----------
+# ---------- 东财行情中心可转债比价表（剩余规模，实时） ----------
+
+EM_CB_BOARD_URL = "https://16.push2.eastmoney.com/api/qt/clist/get"
+EM_CB_BOARD_FS = "b:MK0354"
+EM_CB_BOARD_UT = "bd1d9ddb04089700cf9c27f6f7426281"
+EM_CB_BOARD_FIELDS = "f12,f14,f2,f3,f38"
+EM_CB_BOARD_PAGE_SIZE = 100
+_EM_BOARD_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/101.0.4951.67 Safari/537.36",
+    "Referer": "https://quote.eastmoney.com/",
+}
 
 
-def _load_jisilu_cookie() -> str:
-    """与可转债主表同源：优先环境变量，其次项目 .env。"""
-    cookie = os.getenv("JISILU_COOKIE", "").strip()
-    if cookie:
-        return cookie
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".env")
-    try:
-        with open(env_path, encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("JISILU_COOKIE="):
-                    return line.split("=", 1)[1].strip()
-    except Exception:
-        return ""
-    return ""
+def _to_yi_from_zhang(value: Any) -> Optional[float]:
+    """剩余可转债张数（面值 100 元）→ 剩余规模（亿元）。"""
+    zhang = _to_float(value)
+    if zhang is None or zhang <= 0:
+        return None
+    return round(zhang * 100.0 / 100000000.0, 4)
 
 
-def fetch_jsl_cb_list() -> Dict[str, Dict[str, Any]]:
-    """集思录可转债列表：剩余规模 curr_iss_amt（亿元）、剩余年限 year_left、强赎日 redeem_dt。
-    接口对未登录/非会员只返回 30 只，覆盖率不足由调用方登记缺口，不用发行规模冒充。"""
-    pairs = [
-        ("fprice", ""), ("tprice", ""), ("curr_iss_amt", ""), ("volume", ""), ("svolume", ""),
-        ("premium_rt", ""), ("ytm_rt", ""), ("market", ""), ("rating_cd", ""), ("is_search", "N"),
-        ("market_cd[]", "shmb"), ("market_cd[]", "shkc"), ("market_cd[]", "szmb"),
-        ("market_cd[]", "szcy"), ("market_cd[]", "bj"),
-        ("btype", ""), ("listed", "Y"), ("qflag", "N"), ("sw_cd", ""), ("bond_ids", ""),
-        ("rp", "500"),
-    ]
-    headers = dict(_JSL_HEADERS)
-    cookie = _load_jisilu_cookie()
-    if cookie:
-        headers["cookie"] = cookie
-    try:
-        resp = requests.post(
-            JSL_CB_LIST_URL,
-            params={"___jsl": f"LST___t={int(time.time() * 1000)}"},
-            data=pairs,
-            headers=headers,
-            timeout=REQUEST_TIMEOUT,
-        )
-        rows = (resp.json() or {}).get("rows") or []
-    except Exception:
-        return {}
+def fetch_em_cb_board_map() -> Dict[str, Dict[str, Any]]:
+    """东财行情中心「可转债比价表」（b:MK0354）：全市场剩余规模 f38（张数）。
+    行情接口实时更新，无需 cookie，分页拉全（每页 100）。"""
     out: Dict[str, Dict[str, Any]] = {}
-    for item in rows:
-        cell = item.get("cell") or item
-        code = _to_code6(cell.get("bond_id"))
-        if not code:
-            continue
-        out[code] = {
-            "remainingSizeYi": _to_float(cell.get("curr_iss_amt")),
-            "issueSizeYi": _to_float(cell.get("orig_iss_amt")),
-            "remainingYearsJsl": _to_float(cell.get("year_left")),
-            "redeemDateJsl": _to_date_str(cell.get("redeem_dt")),
-            "maturityDateJsl": _to_date_str(cell.get("maturity_dt")),
+    page = 1
+    total = None
+    while page <= 20:
+        params = {
+            "pn": str(page), "pz": str(EM_CB_BOARD_PAGE_SIZE), "po": "1", "np": "1",
+            "ut": EM_CB_BOARD_UT, "fltt": "2", "invt": "2", "fid": "f243",
+            "fs": EM_CB_BOARD_FS, "fields": EM_CB_BOARD_FIELDS,
         }
+        try:
+            payload = requests.get(
+                EM_CB_BOARD_URL, params=params, headers=_EM_BOARD_HEADERS, timeout=REQUEST_TIMEOUT
+            ).json()
+        except Exception:
+            break
+        data = payload.get("data") or {}
+        rows = data.get("diff") or []
+        if not rows:
+            break
+        total = data.get("total")
+        for item in rows:
+            code = _to_code6(item.get("f12"))
+            if not code:
+                continue
+            out[code] = {
+                "remainingSizeYi": _to_yi_from_zhang(item.get("f38")),
+                "boardPrice": _to_float(item.get("f2")),
+                "boardChangePercent": _to_float(item.get("f3")),
+            }
+        if total and len(out) >= int(total):
+            break
+        page += 1
     return out
-
 
 # ---------- 正股资产负债表（最新报告期） ----------
 

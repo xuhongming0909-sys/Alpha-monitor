@@ -74,8 +74,9 @@ function updateTimeText(value) {
 }
 
 function renderBuyable(row) {
-  if (row.buyable) return <span className="ok-text">可买</span>;
-  return <span className="muted">{pickText(row.buyableReason, '否')}</span>;
+  const label = pickText(row.buyableLabel, '');
+  if (!label) return <span className="muted">--</span>;
+  return <span className={row.buyableLevel === 4 ? 'ok-text' : 'muted'}>{label}</span>;
 }
 
 const SEARCH_FIELDS = ['bondName', 'code', 'stockName', 'stockCode'];
@@ -83,9 +84,9 @@ const SEARCH_FIELDS = ['bondName', 'code', 'stockName', 'stockCode'];
 function zlColumns(signalSets) {
   return [
     { key: 'seq', label: '序号', numeric: true, render: (row, index) => index + 1 },
-    { key: 'rank', label: '排名', numeric: true, render: (row) => row.rank ?? '--' },
     { key: 'bondName', label: '转债', render: (row) => pickText(row.bondName) },
     { key: 'code', label: '代码', render: (row) => <span className="mono">{pickText(row.code)}</span> },
+    { key: 'rating', label: '评级', render: (row) => pickText(row.rating, '--') },
     { key: 'price', label: '转债价', numeric: true, render: (row) => priceText(row.price) },
     { key: 'changePercent', label: '涨跌', numeric: true, className: (row) => signedClass(row.changePercent), render: (row) => (toNumber(row.changePercent) === null ? '--' : `${row.changePercent >= 0 ? '+' : ''}${row.changePercent.toFixed(2)}%`) },
     { key: 'stockName', label: '正股', render: (row) => pickText(row.stockName) },

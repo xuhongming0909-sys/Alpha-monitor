@@ -169,3 +169,16 @@ zl 折价 = 全市场存续可转债实时面板 + Top10 月频调仓信号 + �
 **财务数据链**：东财 F10（`Index` 取 companyType → `zcfzbDateAjaxNew` 取最新报告期 → `zcfzbAjaxNew` 取单期资产负债表），每只 3 个请求；缓存 `zl_discount_source_cache.json` 的 `financial` 子键，TTL `financial_cache_ttl_s`（默认 24h），每轮最多补 `financial_max_fetch_per_run`（默认 60）只，并发 `financial_workers`（默认 8）；本轮未补齐的只数写入 `meta.gaps`。
 
 **摘要行**：只留风险事件数 + 更新时间；调仓日/下次调仓/现金与面板无关，已剔除。
+## 16. 数据补全与强赎定价（2026-12-15 三次裁定）
+
+**剩余规模数据源**：东财行情中心「可转债比价表」`https://16.push2.eastmoney.com/api/qt/clist/get?fs=b:MK0354`（akshare `bond_cov_comparison` 同源），字段 `f38`=剩余张数，×100 元面值→亿元；分页拉全（每页 100），**每轮重拉不缓存**（行情实时），拉不到才回退缓存并登记 `meta.gaps`。
+
+**强赎判定收紧**：只有集思录 `redeem_flag=Y` 才算已公告强赎；仅有最后交易日/登记日（如金诚转债 `flag=N`）属于到期前停止交易，不算强赎。强赎价取集思录 `force_redeem` 文本中的「赎回价 X 元/张」（缺失时用东财 `EXECUTE_PRICE_SH/HS` 兑底，仍缺则登记 `meta.missingRedeemPrice`）。
+
+**强赎券定价**：剩余期限改为**最后交易日**，到期兑付改强赎赎回价，不再走强赎/回售状态机（赎回已确定）；定价期限写入 `valuationEndDate/valuationEndSrc`。
+
+**排序参与**：到期富余门槛（`min_remaining_days`）只管买入，**不再阻断估值**：强赎与即将到期的券照常有理论价并参与排序，仅在信号层（可买否/目标池）剔除。
+
+**可买否分级**：`1 ST` / `2 强赎` / `3 即期` / `4 可买`（其他阻断原因如未到转股期/流动性不足直接写原因），由 strategy 产出 `buyableLevel/buyableLabel`。
+
+**面板列**：序号（唯一序号，已删排名列）+ 评级列；退出状态强赎/到期均写出最后交易日。

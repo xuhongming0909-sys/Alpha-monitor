@@ -107,9 +107,12 @@ def _merge_row(code: str, spot: Dict[str, Any], quote: Dict[str, Any], basic: Di
     notice_date = basic.get("noticeDateSh") or basic.get("noticeDateHs")
     record_date = redeem.get("lastConvertDate")
     last_trade = redeem.get("lastTradeDate")
-    # 强赎激活口径：集思录强赎列表为准（redeem_flag=Y 或 force_redeem 文本带时间线）；
+    redeem_price = (redeem.get("redeemPrice") or basic.get("executePriceSh")
+                    or basic.get("executePriceHs"))    # 强赎激活口径：集思录强赎列表为准（redeem_flag=Y 或 force_redeem 文本带时间线）；
     # 东财 NOTICE_DATE 为赎回类公告日（含"不赎回"公告），只作时间线缺位时的末位回退。
-    jsl_active = bool(redeem.get("redeemFlag") == "Y" or last_trade or record_date)
+    # 强赎已公告以集思录 redeem_flag=Y 为准；
+    # 仅有最后交易日/登记日（如金诚转债，flag=N）属于到期前停止交易，不算强赎
+    jsl_active = bool(redeem.get("redeemFlag") == "Y")
     redeem_active = jsl_active
     if redeem_active and record_date:
         redeem_src = "jsl_last_convert"
@@ -164,6 +167,7 @@ def _merge_row(code: str, spot: Dict[str, Any], quote: Dict[str, Any], basic: Di
         "redeemRecordSrc": redeem_src,
         "redeemNoticeDate": notice_date,
         "redeemLastTradeDate": last_trade,
+        "redeemPrice": redeem_price,
         "exitAnchorDate": exit_anchor,
         "exitAnchorSrc": exit_src,
         "forceRedeemStatus": _redeem_status_label(redeem, redeem_active),
@@ -249,9 +253,12 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     redeem, stale = _retry_fetch("redeem", source.fetch_redeem_events, cache, min_size=50)
     if stale:
         stale_sources.append("jsl_redeem(缓存回退)")
-    jsl_list, stale = _retry_fetch("jsl_cb_list", source.fetch_jsl_cb_list, cache, ttl_s=_QUOTE_CACHE_TTL_S, min_size=1)
-    if stale:
-        stale_sources.append("jsl_cb_list(缓存回退)")
+    # 剩余规模：东财行情中心比价表（实时、全市场、无需 cookie），每轮重拉
+    board_map = source.fetch_em_cb_board_map()
+    if not board_map:
+        board_map, stale = _retry_fetch("em_cb_board", source.fetch_em_cb_board_map, cache, min_size=100)
+        if stale:
+            stale_sources.append("em_cb_board(缓存回退)")
     registry["write"]("zl_discount_source_cache", "zl_discount_source_cache.json", cache)
     if not spot and not quote:
         return {"success": False, "error": "转债行情抓取失败（新浪/东财均空且无缓存）", "data": []}
@@ -293,18 +300,12 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     sync_stats = source.sync_missing_stock_history(stock_codes, min_rows=vol_min_obs + 10)
     sigma_map = source.load_sigma_map(stock_codes, lookback=vol_window, min_obs=vol_min_obs)
 
-    # 集思录剩余规模/强赎日（未登录只返回 30 只，覆盖率不足记缺口）
     gaps: List[str] = []
     for row in rows:
-        jsl_row = jsl_list.get(row["code"]) or {}
-        row["remainingSizeYi"] = jsl_row.get("remainingSizeYi")
-        row["issueSizeYi"] = jsl_row.get("issueSizeYi")
-        row["redeemDateJsl"] = jsl_row.get("redeemDateJsl")
+        board_row = board_map.get(row["code"]) or {}
+        row["remainingSizeYi"] = board_row.get("remainingSizeYi")
     if rows and sum(1 for row in rows if row.get("remainingSizeYi") is not None) < len(rows) * 0.5:
-        gaps.append(
-            f"剩余规模：集思录未登录接口仅返回 {len(jsl_list)} 只，其余留空（需 cookie 或其他源）"
-        )
-
+        gaps.append(f"剩余规模：东财比价表仅命中 {len(board_map)} 只，其余留空")
     # 正股财务：资产负债率/现金/有息负债/应付职工薪酬（最新报告期，24h 缓存 + 每轮限量）
     financial_map, financial_stats = source.fetch_stock_financial_metrics(
         stock_codes, cache, ttl_s=financial_ttl_s, max_fetch=financial_max_fetch, workers=financial_workers,
@@ -322,6 +323,8 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
 
     asof = date.today()
     invalid_counts: Dict[str, int] = {}
+    valued_by_last_trade = 0
+    missing_redeem_price = 0
     for row in rows:
         sigma_info = sigma_map.get(row.get("stockCode") or "", {})
         row["sigma"] = sigma_info.get("sigma")
@@ -341,9 +344,31 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
                      "price_mode": "accrued", "put_window_years": row.get("putWindowYears") or 2}
                     if row.get("putTrigger") else None),
         }
+        # 强赎已公告：剩余期限改为最后交易日，到期兑付改强赎赎回价，
+        # 不再走强赎/回售状态机（赎回已确定），也不套到期富余门槛（理论价要算出来）
+        # 到期富余门槛只管买入（strategy 层），不管估值：强赎/即将到期的券照常参与排序
+        row_min_days = 0
+        valuation_end = row.get("maturityDate")
+        valuation_src = "maturity_date"
+        last_trade_date = metrics._to_date(row.get("redeemLastTradeDate"))
+        if row.get("redeemActive") and last_trade_date and last_trade_date > asof:
+            valuation_end = last_trade_date.isoformat()
+            valuation_src = "redeem_last_trade"
+            row_min_days = 0
+            redeem_price = row.get("redeemPrice")
+            if redeem_price:
+                terms["maturity_redeem"] = redeem_price
+            else:
+                missing_redeem_price += 1
+            terms["maturity_date"] = valuation_end
+            terms["call"] = None
+            terms["put"] = None
+            valued_by_last_trade += 1
+        row["valuationEndDate"] = valuation_end
+        row["valuationEndSrc"] = valuation_src
         result = metrics.value_bond(
             terms, asof, row.get("price"), row.get("stockPrice"), row.get("sigma"),
-            n_paths=n_paths, r_rf=r_rf, min_remaining_days=min_remaining_days,
+            n_paths=n_paths, r_rf=r_rf, min_remaining_days=row_min_days,
         )
         row["theoryPrice"] = result["theory"]
         row["theoryStderr"] = result["theory_stderr"]
@@ -365,5 +390,7 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
         "syncStats": sync_stats,
         "stats": {"rows": len(rows), "invalidCounts": invalid_counts, "nPaths": n_paths, "rRf": r_rf,
                   "staleSources": stale_sources, "excludedCodes": excluded_codes,
+                  "valuedByLastTrade": valued_by_last_trade,
+                  "missingRedeemPrice": missing_redeem_price,
                   "financialStats": financial_stats, "gaps": gaps},
     }

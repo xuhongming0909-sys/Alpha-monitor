@@ -30,7 +30,8 @@ _DISPLAY_FIELDS = (
     "maturityDate", "maturityRedeemPrice", "rating", "forceRedeemStatus", "redeemActive",
     "redeemRecordDate", "redeemLastTradeDate", "buyBanFrom", "sellFrom", "isSt", "buyable",
     "buyableReason", "inTarget", "heldQty", "invalidReason",
-    "remainingSizeYi", "issueSizeYi", "redeemDateJsl", "stockDebtRatio", "stockBroadCashYi",
+    "remainingSizeYi", "stockDebtRatio", "stockBroadCashYi", "valuationEndDate", "valuationEndSrc",
+    "redeemPrice",
     "stockInterestBearingDebtYi", "stockStaffSalaryPayableYi", "financialReportDate",
 )
 
@@ -449,6 +450,17 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         exit_status, missing_last_trade = _exit_status(row, timeline, maturity_near, maturity)
         if missing_last_trade:
             missing_redeem_last_trade += 1
+        # 可买否分级（用户口径 2026-12-15）：1 ST / 2 强赎 / 3 即期 / 4 可买
+        if row.get("isSt"):
+            buyable_level, buyable_label = 1, "1 ST"
+        elif row.get("redeemActive"):
+            buyable_level, buyable_label = 2, "2 强赎"
+        elif maturity_near:
+            buyable_level, buyable_label = 3, "3 即期"
+        elif buyable:
+            buyable_level, buyable_label = 4, "4 可买"
+        else:
+            buyable_level, buyable_label = 0, str(reason or "不可买")
         out_rows.append({
             **{key: row.get(key) for key in _DISPLAY_FIELDS},
             "rank": rank_map.get(code),
@@ -459,6 +471,8 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "buyBanFrom": timeline.get("buyBanFrom"),
             "sellFrom": timeline.get("sellFrom"),
             "exitStatus": exit_status,
+            "buyableLevel": buyable_level,
+            "buyableLabel": buyable_label,
         })
     out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
 
@@ -510,7 +524,10 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         "gaps": (payload.get("stats") or {}).get("gaps", []),
         "excludedCodes": (payload.get("stats") or {}).get("excludedCodes", []),
         "financialStats": (payload.get("stats") or {}).get("financialStats"),
-        "missingRedeemLastTrade": missing_redeem_last_trade,        "sourceNotes": [
+        "missingRedeemLastTrade": missing_redeem_last_trade,
+        "valuedByLastTrade": (payload.get("stats") or {}).get("valuedByLastTrade"),
+        "missingRedeemPrice": (payload.get("stats") or {}).get("missingRedeemPrice"),
+        "sourceNotes": [
             "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
             "票息=COUPON_IR 恒定年率近似；退出窗口锚=最后交易日/停止交易日（2026-12-15 口径）",
             "调仓日=每月最后交易日（QuantHub 月频终版口径）",
