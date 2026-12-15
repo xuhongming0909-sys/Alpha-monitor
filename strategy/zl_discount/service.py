@@ -48,6 +48,23 @@ def _safe_ratio(numerator: Any, denominator: Any) -> Optional[float]:
     return round(num / den, 4)
 
 
+def _rank_desc(values: Dict[str, Optional[float]]) -> Dict[str, int]:
+    """越大越好的名次：按值降序，并列同名次，缺失值不参与。"""
+    items = [(code, value) for code, value in values.items() if value is not None]
+    items.sort(key=lambda kv: (-kv[1], kv[0]))
+    ranks: Dict[str, int] = {}
+    prev_value: Optional[float] = None
+    prev_rank = 0
+    for index, (code, value) in enumerate(items, start=1):
+        if prev_value is not None and value == prev_value:
+            ranks[code] = prev_rank
+        else:
+            ranks[code] = index
+            prev_rank = index
+            prev_value = value
+    return ranks
+
+
 def _exit_status(row: Dict[str, Any], timeline: Dict[str, Optional[str]],
                  maturity_near: bool, maturity: Optional[date]) -> tuple[str, bool]:
     """退出状态（2026-12-15 二次裁定）：强赎优先并写出最后交易日；
@@ -484,6 +501,18 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         })
     out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
 
+    # 现金保障综合排名 = 清偿市值比名次 + 转债现金覆盖倍数名次（两项都是越大越好，
+    # 名次相加，越小越靠前）；任一指标缺失则不给综合排名（不填 0）
+    net_cash_ranks = _rank_desc({str(r.get("code") or ""): r.get("netCashToMarketCap") for r in out_rows})
+    coverage_ranks = _rank_desc({str(r.get("code") or ""): r.get("cbCashCoverage") for r in out_rows})
+    for row in out_rows:
+        code = str(row.get("code") or "")
+        rank_net_cash = net_cash_ranks.get(code)
+        rank_coverage = coverage_ranks.get(code)
+        row["netCashRank"] = rank_net_cash
+        row["cbCoverageRank"] = rank_coverage
+        row["combinedRank"] = (rank_net_cash + rank_coverage
+                              if rank_net_cash is not None and rank_coverage is not None else None)
     events = build_events(rows, timelines, today, cal_dates, cfg)
 
     # 实时 Top10（用户口径 2026-12-15）：按折价排名取前 N，只剔除明确剔除的 ST/强赎/即期；
@@ -551,6 +580,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "清偿后现金 = 偿债现金 − 有息负债（含一年内到期非流动负债、永续债/优先股）",
             "清偿市值比 = 清偿后现金 ÷ 正股总市值",
             "转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模",
+            "现金保障综合排名 = 清偿市值比名次 + 转债现金覆盖倍数名次（越小越好）",
         ],
         "sourceNotes": [            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
             "票息=COUPON_IR 恒定年率近似；退出窗口锚=最后交易日/停止交易日（2026-12-15 口径）",
