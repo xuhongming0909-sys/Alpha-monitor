@@ -232,3 +232,12 @@
 - **差异**: 票息=COUPON_IR 恒定年率近似；n_paths=500（源 2000）；实时价锚
 - **验证**: pytest 26 绿 + node zl 7 绿 + verify_data_field 3 层 PASS + 本地起服 API/UI 可见；边界检查 zl 零违规
 - **遗留**: 存量红（开工前已红）：convertible_discount 4 例（cb 转债模块内部，禁改）、root_cleanliness（根目录遗留 temp_* 等）、边界检查 lof_db/lof_iopv 互引 18 条
+
+### 2026-12-15 | zl 折价空面板事故四根因修复（盘前丢行/无gzip截断/上游残包/pushMinutes）
+
+- **根因A（主）**: 盘前新浪 trade=0 → price≤0 整行丢弃（08:52 "0 只"）→ 转债价三级 最新价→昨收→东财债现价（priceSrc 标注）
+- **根因B**: 305KB 裸 JSON 无 gzip 公网截断 → 前端静默空态 → nginx gzip_types application/json+响应瘦身 47→33 键+fetchJson 显式报错
+- **根因C**: 上游残包（新浪 1 列/东财正股价全 NaN）→ 残包判定+双试+源缓存回退+正股价 push2→腾讯→bond_zh_cov 三级
+- **根因D**: lof_iopv pushMinutes 对数组参数返回单值 → push_scheduler tick failed（系统异常 warn）
+- **口径变更**: 退出锚=最后交易日（非登记日）；状态三态 强赎（最后交易日 X）/到期（X）/正常（临近到期优先=到期，金诚/广核实锤对齐）；到期日集思录优先
+- **部署**: GitHub→服务器 443 断连，git bundle SFTP 通道上线；服务器=b83ce46

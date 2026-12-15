@@ -23,6 +23,14 @@
 - 存量红（stash 我的改动后复测仍红，确认开工前已红）：convertible_discount 4 例（cb 转债模块内部口径漂移，禁改区）、root_cleanliness（根目录遗留 temp_*.py/holdings*.json 等非本任务文件）
 
 
+## 空面板事故（2026-12-15 早）根因与修复
+- 根因A（主）：盘前/停牌 新浪 trade=0 → price≤0 整行丢弃 → 用户 08:52 看到"0 只/等待评分数据"。修复=转债价三级（最新价→昨收→东财债现价，priceSrc 标注）
+- 根因B：API 305KB 裸 JSON 无 gzip，公网传输截断 → 前端解析失败静默空态。修复=nginx gzip_types application/json（已应用线上）+响应行瘦身 47→33 键+fetchJson 解析失败显式报错+错误面板
+- 根因C：上游残包（新浪间歇返回 1 列/东财 bond_zh_cov 正股价列全 NaN）→ 304 券 stockPrice 全空理论价全 null。修复=残包(<100 条)判定+双试+源级缓存回退（staleSources 标注）+正股价三级 push2→腾讯→bond_zh_cov
+- 根因D（系统异常 warn）：notification/lof_iopv pushMinutes 误用（对数组参数返回单值）→ push_scheduler 每 tick 抛 "pushMinutes.includes is not a function"。修复=逐项解析
+- 口径变更（用户 2026-12-15 裁定）：①退出窗口锚=最后交易日/停止交易日（覆盖登记日锚）②状态三态 强赎（最后交易日 X）/到期（X）/正常，临近到期优先标到期（金诚=到期/广核=强赎对齐）③到期日集思录优先（东财 EXPIRE_DATE 对强赎券漂移成摘牌日）
+- 部署：GitHub 对服务器 443 断连，改 git bundle SFTP 上线（bundle fetch+ff merge）；本地 push 重试留 git 记录
+
 ## 遗留
 - 存量红（开工前已红，stash 复测确认）：tests/convertible_discount 4 例（cb 转债模块内部口径漂移，禁改区）、tests/root_cleanliness（根目录遗留 temp_*.py/holdings*.json 等非本任务文件）、check_plugin_boundaries 全局 18 条 lof_db↔lof_iopv 互引（zl 零违规）
 - deploy/sync_remote_env_from_profile.py 原 ROOT_DIR=parents[2] 起点错误已修（parents[1]）；server_profile.local.yaml 已按链补齐（gitignored）
