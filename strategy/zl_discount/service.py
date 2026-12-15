@@ -424,15 +424,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         buyable_map[code] = evaluate_buyable(row, timelines[code], today, cal_dates,
                                              cfg, _avg_turnover_wan(row, state))
 
-    eligible_codes = {code for code, (ok, _) in buyable_map.items() if ok}
-    forced_sell = [
-        code for code in held
-        if buyable_map.get(code, (False, ""))[1] == "REDEEM_SELL_WINDOW"
-    ]
-    plan = build_rebalance_plan(ranked, held, float(state["cash"]), today, cal_dates, cfg,
-                                eligible_codes=eligible_codes, forced_sell=forced_sell)
 
-    target_set = set(plan["target"])
     out_rows = []
     missing_redeem_last_trade = 0
     min_remaining_days = int(cfg.get("min_remaining_days", 25))
@@ -466,7 +458,8 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "rank": rank_map.get(code),
             "buyable": bool(buyable),
             "buyableReason": reason,
-            "inTarget": code in target_set,
+            "inTarget": False,
+            "signalState": "",
             "heldQty": held.get(code, 0),
             "buyBanFrom": timeline.get("buyBanFrom"),
             "sellFrom": timeline.get("sellFrom"),
@@ -478,41 +471,51 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
 
     events = build_events(rows, timelines, today, cal_dates, cfg)
 
-    signals = {
-        "isRebalanceDay": plan["isRebalanceDay"],
-        "nextRebalanceDate": _next_rebalance_date(today, calendar),
-        "freq": plan["freq"],
-        "target": [{
-            "symbol": s,
-            "bondName": next((r.get("bondName") for r in rows if str(r.get("code")) == s), ""),
-            "price": next((r.get("price") for r in rows if str(r.get("code")) == s), None),
-            "score": next((x["score"] for x in ranked if x["symbol"] == s), None),
-            "qty": plan["buyQty"].get(s, held.get(s, 0)),
-            "budgetYuan": round((plan["budgetEachYuan"]), 2) if s in plan["buyQty"] else None,
-        } for s in plan["target"]],
-        "buy": [{"symbol": s, "qty": plan["buyQty"].get(s, 0),
-                 "price": next((x["price"] for x in ranked if x["symbol"] == s), None)} for s in plan["buy"]],
-        "sell": [{"symbol": s, "qty": held.get(s, 0),
-                  "price": next((x["price"] for x in ranked if x["symbol"] == s), None)} for s in plan["sell"]],
-        "skipped": plan["skipped"],
-        "budgetEachYuan": round(plan["budgetEachYuan"], 2),
-        "deployCashYuan": round(plan["deployCashYuan"], 2),
-        "reserveCashYuan": round(plan["reserveCashYuan"], 2),
-        "cashYuan": round(float(state["cash"]), 2),
-    }
-
-    # 虚拟盘落账：卖出入金、买入出金、持仓切换（监控口径自动落账）
-    cash = float(state["cash"])
-    for item in signals["sell"]:
-        cash += item["qty"] * (item["price"] or 0.0)
-        held.pop(item["symbol"], None)
-    for item in signals["buy"]:
-        cash -= item["qty"] * (item["price"] or 0.0)
-        held[item["symbol"]] = item["qty"]
-    state["held"] = held
-    state["cash"] = cash
-    state["lastRebalanceDate"] = today.isoformat() if plan["isRebalanceDay"] else state.get("lastRebalanceDate")
+    # 实时 Top10（用户口径 2026-12-15）：按折价排名取前 N，只剔除明确剔除的 ST/强赎/即期；
+    # 不再按月轮动，调入/调出 = 与上一快照的 Top10 对比
+    top_n = int(cfg.get("target_num", 10))
+    pool = [r for r in out_rows if r["buyableLevel"] not in (1, 2, 3) and r["rank"] is not None]
+    pool.sort(key=lambda r: r["rank"])
+    top10 = [str(r["code"]) for r in pool[:top_n]]
+    previous = [str(code) for code in (state.get("lastTop10") or [])]
+    entered = [code for code in top10 if code not in previous]
+    exited = [code for code in previous if code not in top10]
+    top10_set = set(top10)
+    for row in out_rows:
+        code = str(row.get("code") or "")
+        row["inTarget"] = code in top10_set
+        if code in entered:
+            row["signalState"] = "enter"
+        elif code in top10_set:
+            row["signalState"] = "hold"
+        elif code in exited:
+            row["signalState"] = "exit"
+    state["lastTop10"] = top10
     save_state(state)
+    row_by_code = {str(r.get("code") or ""): r for r in out_rows}
+
+    signals = {
+        "isRebalanceDay": False,
+        "nextRebalanceDate": None,
+        "freq": "realtime",
+        "target": [{
+            "symbol": code,
+            "bondName": row_by_code[code].get("bondName"),
+            "price": row_by_code[code].get("price"),
+            "score": row_by_code[code].get("discountScore"),
+            "qty": held.get(code) or None,
+            "budgetYuan": None,
+        } for code in top10],
+        "buy": [{"symbol": code, "qty": None,
+                 "price": row_by_code[code].get("price")} for code in entered],
+        "sell": [{"symbol": code, "qty": held.get(code) or None,
+                  "price": (row_by_code.get(code) or {}).get("price")} for code in exited],
+        "skipped": [],
+        "budgetEachYuan": None,
+        "deployCashYuan": None,
+        "reserveCashYuan": None,
+        "cashYuan": round(float(state["cash"]), 2) if state.get("cash") is not None else None,
+    }
 
     meta = {
         "model": "zl_mc_paper",

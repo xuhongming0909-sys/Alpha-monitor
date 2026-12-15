@@ -31,12 +31,12 @@ function buildZlDiscountMarkdown(payload, options = {}) {
   const signals = data.signals || {};
   const events = Array.isArray(data.events) ? data.events : [];
   const meta = data.meta || {};
-  const mode = options.mode === "event" ? "监控事件" : "月频调仓";
+  const mode = options.mode === "event" ? "监控事件" : "实时 Top10";
   const lines = [];
 
   lines.push(`**【zl 折价 · ${mode}】**`);
   lines.push(`时间：${pickText(payload?.updateTime, new Date().toISOString()).slice(0, 16).replace("T", " ")}`);
-  lines.push(`调仓日：${signals.isRebalanceDay ? "是" : "否"}｜下次：${pickText(signals.nextRebalanceDate)}`);
+  lines.push("口径：实时折价排名 Top10（剔除 ST/强赎/即期）");
 
   const target = Array.isArray(signals.target) ? signals.target : [];
   if (target.length) {

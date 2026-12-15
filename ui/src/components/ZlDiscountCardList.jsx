@@ -37,15 +37,19 @@ function pctText(value) {
   return num === null ? '--' : `${num.toFixed(2)}%`;
 }
 
-function renderSignal(row, signalSets) {
+function renderSignal(row) {
+  // 实时 Top10 口径：持仓=当前前十，调入/调出=与上一快照对比
   const parts = [];
-  if (row.heldQty > 0) parts.push(<span key="h" className="ok-text">★持仓</span>);
-  else if (row.inTarget) parts.push(<span key="t" className="ok-text">★Top10</span>);
-  if (signalSets.buy.has(String(row.code))) parts.push(<span key="b" className="ok-text">↑调入</span>);
-  if (signalSets.sell.has(String(row.code))) parts.push(<span key="s" className="is-down">↓调出</span>);
+  if (row.signalState === 'enter') {
+    parts.push(<span key="h" className="ok-text">★持仓</span>);
+    parts.push(<span key="b" className="ok-text">↑调入</span>);
+  } else if (row.signalState === 'hold') {
+    parts.push(<span key="h" className="ok-text">★持仓</span>);
+  } else if (row.signalState === 'exit') {
+    parts.push(<span key="s" className="is-down">↓调出</span>);
+  }
   return parts.length ? <span className="zl-signal-tags">{parts.reduce((acc, p, i) => (i ? [...acc, ' ', p] : [p]), [])}</span> : <span className="muted">—</span>;
 }
-
 function renderExit(row) {
   // 退出状态一律以后端 exitStatus 为准（用户口径 2026-12-15：临近到期→到期，否则强赎），
   // 前端自算会把“已公告强赎 + 临近到期”的券（如金诚转债）误标为强赎
@@ -100,7 +104,7 @@ function zlColumns(signalSets) {
     { key: 'stockBroadCashYi', label: '现金(亿)', numeric: true, render: (row) => yiText(row.stockBroadCashYi) },
     { key: 'stockInterestBearingDebtYi', label: '有息负债(亿)', numeric: true, render: (row) => yiText(row.stockInterestBearingDebtYi) },
     { key: 'stockStaffSalaryPayableYi', label: '应付职工薪酬(亿)', numeric: true, render: (row) => yiText(row.stockStaffSalaryPayableYi) },
-    { key: 'signal', label: '信号', render: (row) => renderSignal(row, signalSets) },
+    { key: 'signal', label: '信号', render: (row) => renderSignal(row) },
     { key: 'exitStatus', label: '退出状态', render: renderExit },
     { key: 'buyable', label: '可买否', render: renderBuyable },
   ];

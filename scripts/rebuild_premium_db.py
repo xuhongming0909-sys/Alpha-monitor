@@ -29,7 +29,7 @@ from fetch_historical_premium import (
     summary_requires_full_backfill,
     sync_history_for_code,
 )
-from market_pairs import load_dynamic_pairs
+from shared.db.market_pairs import load_dynamic_pairs
 
 
 def _is_tolerated_update_error(message: object) -> bool:
