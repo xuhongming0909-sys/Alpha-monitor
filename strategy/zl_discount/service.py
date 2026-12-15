@@ -476,8 +476,8 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "buyBanFrom": timeline.get("buyBanFrom"),
             "sellFrom": timeline.get("sellFrom"),
             "exitStatus": exit_status,
-            # 指标 1：净现金占市值比 = 清偿后现金 ÷ 正股总市值
-            "netCashToMarketCap": _safe_ratio(row.get("stockNetCashAfterDebtYi"), row.get("stockMarketValueYi")),
+            # 指标 1：偿债市值比 = 偿债现金 ÷ 正股总市值（用户裁定）
+            "repayCashToMarketCap": _safe_ratio(row.get("stockRepayCashYi"), row.get("stockMarketValueYi")),
             # 指标 2：转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模
             "cbCashCoverage": _safe_ratio(row.get("stockRepayCashYi"), row.get("remainingSizeYi")),            "buyableLevel": buyable_level,
             "buyableLabel": buyable_label,
@@ -549,7 +549,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "总现金 = 货币资金 + 流动/非流动金融资产（不含应收款项融资）",
             "偿债现金 = 总现金 − 应付职工薪酬 − max(应付账款 − 应收账款, 0)",
             "清偿后现金 = 偿债现金 − 有息负债（含一年内到期非流动负债、永续债/优先股）",
-            "净现金占市值比 = 清偿后现金 ÷ 正股总市值",
+            "偿债市值比 = 偿债现金 ÷ 正股总市值",
             "转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模",
         ],
         "sourceNotes": [            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
