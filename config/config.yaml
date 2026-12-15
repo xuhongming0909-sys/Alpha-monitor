@@ -303,6 +303,9 @@ data_fetch:
       financial_cache_ttl_s: 86400
       financial_max_fetch_per_run: 60
       financial_workers: 8
+      # 剩余规模（东财比价表）：10 分钟快照 + 失败负缓存 5 分钟
+      board_cache_ttl_s: 600
+      board_fail_backoff_s: 300
     lof_iopv:
       intraday: true
       refresh_interval_ms: 1800000

@@ -237,7 +237,8 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     financial_ttl_s = int(cfg.get("financial_cache_ttl_s", 86400))
     financial_max_fetch = int(cfg.get("financial_max_fetch_per_run", 60))
     financial_workers = int(cfg.get("financial_workers", 8))
-
+    board_ttl_s = int(cfg.get("board_cache_ttl_s", 600))
+    board_fail_backoff_s = int(cfg.get("board_fail_backoff_s", 300))
     registry = create_state_registry()
     cache = registry["read"]("zl_discount_source_cache", "zl_discount_source_cache.json", {})
     stale_sources: List[str] = []
@@ -254,10 +255,27 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     if stale:
         stale_sources.append("jsl_redeem(缓存回退)")
     # 剩余规模：东财行情中心比价表（实时、全市场、无需 cookie），每轮重拉
-    # 每轮重拉（ttl=0），成功即写缓存，失败回退上一次成功快照
-    board_map, stale = _retry_fetch("em_cb_board", source.fetch_em_cb_board_map, cache, min_size=100)
-    if stale:
-        stale_sources.append("em_cb_board(缓存回退)")
+    # 剩余规模：10 分钟内复用快照；拉取失败进负缓存（5 分钟内不再打接口），避免被限流
+    board_fail_ts = cache.get("em_cb_board_fail_ts")
+    board_backoff = False
+    if board_fail_ts:
+        try:
+            board_backoff = (datetime.now() - datetime.fromisoformat(str(board_fail_ts))).total_seconds() < board_fail_backoff_s
+        except ValueError:
+            board_backoff = False
+    if board_backoff:
+        board_map = dict(cache.get("em_cb_board") or {})
+        if board_map:
+            stale_sources.append("em_cb_board(负缓存回退)")
+    else:
+        board_map, stale = _retry_fetch("em_cb_board", source.fetch_em_cb_board_map, cache,
+                                        ttl_s=board_ttl_s, min_size=100)
+        if stale:
+            stale_sources.append("em_cb_board(缓存回退)")
+        if not board_map:
+            cache["em_cb_board_fail_ts"] = datetime.now().isoformat()
+        else:
+            cache.pop("em_cb_board_fail_ts", None)
     registry["write"]("zl_discount_source_cache", "zl_discount_source_cache.json", cache)
     if not spot and not quote:
         return {"success": False, "error": "转债行情抓取失败（新浪/东财均空且无缓存）", "data": []}

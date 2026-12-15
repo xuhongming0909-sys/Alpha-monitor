@@ -307,7 +307,8 @@ def fetch_redeem_events() -> Dict[str, Dict[str, Any]]:
 
 # ---------- 东财行情中心可转债比价表（剩余规模，实时） ----------
 
-EM_CB_BOARD_URL = "https://16.push2.eastmoney.com/api/qt/clist/get"
+EM_CB_BOARD_HOSTS = ("16", "82", "7", "1")
+EM_CB_BOARD_URL_TMPL = "https://{host}.push2.eastmoney.com/api/qt/clist/get"
 EM_CB_BOARD_FS = "b:MK0354"
 EM_CB_BOARD_UT = "bd1d9ddb04089700cf9c27f6f7426281"
 EM_CB_BOARD_FIELDS = "f12,f14,f2,f3,f38"
@@ -327,29 +328,37 @@ def _to_yi_from_zhang(value: Any) -> Optional[float]:
     return round(zhang * 100.0 / 100000000.0, 4)
 
 
-def fetch_em_cb_board_map() -> Dict[str, Dict[str, Any]]:
-    """东财行情中心「可转债比价表」（b:MK0354）：全市场剩余规模 f38（张数）。
-    行情接口实时更新，无需 cookie，分页拉全（每页 100）。"""
-    out: Dict[str, Dict[str, Any]] = {}
-    page = 1
-    total = None
-    while page <= 20:
-        params = {
-            "pn": str(page), "pz": str(EM_CB_BOARD_PAGE_SIZE), "po": "1", "np": "1",
-            "ut": EM_CB_BOARD_UT, "fltt": "2", "invt": "2", "fid": "f243",
-            "fs": EM_CB_BOARD_FS, "fields": EM_CB_BOARD_FIELDS,
-        }
+def _fetch_board_page(page: int) -> tuple[List[Dict[str, Any]], Optional[int]]:
+    """单页拉取；逐个东财 push2 主机尝试（单主机被限流时自动换主机）。"""
+    params = {
+        "pn": str(page), "pz": str(EM_CB_BOARD_PAGE_SIZE), "po": "1", "np": "1",
+        "ut": EM_CB_BOARD_UT, "fltt": "2", "invt": "2", "fid": "f243",
+        "fs": EM_CB_BOARD_FS, "fields": EM_CB_BOARD_FIELDS,
+    }
+    for host in EM_CB_BOARD_HOSTS:
         try:
             payload = requests.get(
-                EM_CB_BOARD_URL, params=params, headers=_EM_BOARD_HEADERS, timeout=REQUEST_TIMEOUT
+                EM_CB_BOARD_URL_TMPL.format(host=host), params=params,
+                headers=_EM_BOARD_HEADERS, timeout=REQUEST_TIMEOUT,
             ).json()
         except Exception:
-            break
+            continue
         data = payload.get("data") or {}
         rows = data.get("diff") or []
+        if rows:
+            return rows, data.get("total")
+    return [], None
+
+
+def fetch_em_cb_board_map() -> Dict[str, Dict[str, Any]]:
+    """东财行情中心「可转债比价表」（b:MK0354）：全市场剩余规模 f38（张数）。
+    行情接口实时更新，无需 cookie，分页拉全（每页 100），单主机被限流时自动换主机。"""
+    out: Dict[str, Dict[str, Any]] = {}
+    page = 1
+    while page <= 20:
+        rows, total = _fetch_board_page(page)
         if not rows:
             break
-        total = data.get("total")
         for item in rows:
             code = _to_code6(item.get("f12"))
             if not code:
