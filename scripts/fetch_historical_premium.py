@@ -262,21 +262,13 @@ def _fetch_price_series(code: str, market: str, days: int) -> List[Dict[str, Any
         if market in {"sh", "sz"}:
             # A 股历史分位优先使用后复权收盘价，减少分红送转对长期百分位的扭曲
             df = ak.stock_zh_a_hist(symbol=str(code), period="daily", start_date=start_date, end_date=end_date, adjust="hfq")
-            date_col = "date"
-            close_col = "close"
         elif market == "hk":
             df = ak.stock_hk_daily(symbol=str(code).zfill(5))
-            date_col = "date"
-            close_col = "close"
         elif market == "us":
             df = ak.stock_us_daily(symbol=str(code).upper())
-            date_col = "date"
-            close_col = "close"
         elif market in {"shb", "szb"}:
             symbol = f"{market[:2]}{code}"
             df = ak.stock_zh_b_daily(symbol=symbol)
-            date_col = "date"
-            close_col = "close"
         else:
             raise PremiumDataError(f"Unsupported market: {market}")
     except Exception as exc:
@@ -284,6 +276,14 @@ def _fetch_price_series(code: str, market: str, days: int) -> List[Dict[str, Any
 
     if df is None or df.empty:
         raise PremiumDataError(f"AkShare daily has no usable rows ({market}{code})")
+
+    # akshare 各接口列名不统一（A 股 hist 返回中文列），按候选名解析，缺列按可容忍错误上报
+    date_col = next((name for name in ("date", "日期") if name in df.columns), None)
+    close_col = next((name for name in ("close", "收盘") if name in df.columns), None)
+    if not date_col or not close_col:
+        raise PremiumDataError(
+            f"AkShare daily columns unexpected ({market}{code}): {list(df.columns)}"
+        )
 
     for _, row in df.iterrows():
         date = str(row[date_col])[:10]
