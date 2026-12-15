@@ -318,11 +318,32 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     sigma_map = source.load_sigma_map(stock_codes, lookback=vol_window, min_obs=vol_min_obs)
 
     gaps: List[str] = []
+    # 剩余规模：东财比价表优先（实时），缺失用集思录赎回列表兜底（免 cookie、全市场）
+    jsl_redeem_map: Dict[str, Any] = {}
+    if sum(1 for row in rows if (board_map.get(row["code"]) or {}).get("remainingSizeYi") is not None) < len(rows) * 0.9:
+        jsl_redeem_map, jsl_stale = _retry_fetch("jsl_redeem", source.fetch_jsl_redeem_map, cache,
+                                              ttl_s=_QUOTE_CACHE_TTL_S, min_size=100)
+        if jsl_stale:
+            stale_sources.append("jsl_redeem(缓存回退)")
     for row in rows:
         board_row = board_map.get(row["code"]) or {}
-        row["remainingSizeYi"] = board_row.get("remainingSizeYi")
-    if rows and sum(1 for row in rows if row.get("remainingSizeYi") is not None) < len(rows) * 0.5:
-        gaps.append(f"剩余规模：东财比价表仅命中 {len(board_map)} 只，其余留空")
+        jsl_row = jsl_redeem_map.get(row["code"]) or {}
+        size = board_row.get("remainingSizeYi")
+        size_src = "eastmoney_board" if size is not None else None
+        if size is None:
+            size = jsl_row.get("remainingSizeYi")
+            size_src = "jisilu_redeem" if size is not None else None
+        row["remainingSizeYi"] = size
+        row["remainingSizeSrc"] = size_src
+        row["issueSizeYi"] = jsl_row.get("issueSizeYi")
+    missing_size = sum(1 for row in rows if row.get("remainingSizeYi") is None)
+    if missing_size:
+        gaps.append(f"剩余规模：{missing_size} 只缺失（东财比价表 {len(board_map)} 只 + 集思录 {len(jsl_redeem_map)} 只）")
+
+    # 正股总市值（腾讯，无限流），用于净现金占市值比
+    market_value_map = source.fetch_stock_market_value_map(stock_codes)
+    for row in rows:
+        row["stockMarketValueYi"] = market_value_map.get(row.get("stockCode") or "")
     # 正股财务：资产负债率/现金/有息负债/应付职工薪酬（最新报告期，24h 缓存 + 每轮限量）
     financial_map, financial_stats = source.fetch_stock_financial_metrics(
         stock_codes, cache, ttl_s=financial_ttl_s, max_fetch=financial_max_fetch, workers=financial_workers,
@@ -330,11 +351,11 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     registry["write"]("zl_discount_source_cache", "zl_discount_source_cache.json", cache)
     for row in rows:
         metrics_row = financial_map.get(row.get("stockCode") or "") or {}
-        row["stockDebtRatio"] = metrics_row.get("stockDebtRatio")
-        row["stockBroadCashYi"] = metrics_row.get("stockBroadCashYi")
-        row["stockInterestBearingDebtYi"] = metrics_row.get("stockInterestBearingDebtYi")
-        row["stockStaffSalaryPayableYi"] = metrics_row.get("stockStaffSalaryPayableYi")
-        row["financialReportDate"] = metrics_row.get("financialReportDate")
+        for field in ("stockDebtRatio", "stockBroadCashYi", "stockRepayCashYi",
+                      "stockNetCashAfterDebtYi", "stockInterestBearingDebtYi",
+                      "stockStaffSalaryPayableYi", "stockAccountsPayableYi",
+                      "stockAccountsReceivableYi", "financialReportDate"):
+            row[field] = metrics_row.get(field)
     if financial_stats.get("pending"):
         gaps.append(f"正股财务：本轮待补 {financial_stats['pending']} 只（每轮限量，稍后自动补齐）")
 

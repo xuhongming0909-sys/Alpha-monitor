@@ -40,6 +40,7 @@ BROAD_CASH_FIELDS = (
 INTEREST_BEARING_DEBT_FIELDS = (
     "SHORT_LOAN", "BORROW_FUND", "SHORT_BOND_PAYABLE", "LONG_LOAN", "BOND_PAYABLE",
     "SUBBOND_PAYABLE", "LEASE_LIAB", "LONG_PAYABLE", "PREFERRED_SHARES_PAYBALE", "PERPETUAL_BOND_PAYBALE",
+    "NONCURRENT_LIAB_1YEAR",
 )
 MAX_HISTORY_SYNC_WORKERS = 8
 HISTORY_LOOKBACK_DAYS = 620
@@ -373,6 +374,79 @@ def fetch_em_cb_board_map() -> Dict[str, Dict[str, Any]]:
         page += 1
     return out
 
+JSL_REDEEM_API_URL = "https://www.jisilu.cn/webapi/cb/redeem/"
+TENCENT_QUOTE_URL = "https://qt.gtimg.cn/q="
+
+
+def fetch_jsl_redeem_map() -> Dict[str, Dict[str, Any]]:
+    """集思录赎回列表（GET webapi，免 cookie，全市场）：剩余规模 curr_iss_amt/强赎日 redeem_dt。
+    与抢权配售插件同源做法（简单 GET + UA/Referer），作为东财比价表被限流时的兜底源。"""
+    try:
+        response = requests.get(
+            JSL_REDEEM_API_URL,
+            params={"history": 0},
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Referer": "https://www.jisilu.cn/web/data/cb/",
+                "Accept": "application/json,text/plain,*/*",
+            },
+            timeout=REQUEST_TIMEOUT,
+        )
+        payload = response.json()
+    except Exception:
+        return {}
+    rows = payload.get("data") or payload.get("rows") or []
+    out: Dict[str, Dict[str, Any]] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        code = _to_code6(item.get("bond_id"))
+        if not code:
+            continue
+        out[code] = {
+            "remainingSizeYi": _to_float(item.get("curr_iss_amt")),
+            "issueSizeYi": _to_float(item.get("orig_iss_amt")),
+            "yearLeftJsl": _to_float(item.get("year_left")),
+            "redeemDateJsl": _to_date_str(item.get("redeem_dt")),
+            "delistDateJsl": _to_date_str(item.get("delist_dt")),
+        }
+    return out
+
+
+def fetch_stock_market_value_map(stock_codes: List[str]) -> Dict[str, float]:
+    """正股总市值（亿元）：腾讯行情第 45 字段（总市值），无需 cookie、无限流。"""
+    codes = sorted(set(code for code in stock_codes if code))
+    out: Dict[str, float] = {}
+    for start in range(0, len(codes), 60):
+        batch = codes[start:start + 60]
+        symbols = []
+        for code in batch:
+            if code.startswith("6"):
+                symbols.append(f"sh{code}")
+            elif code.startswith(("0", "3")):
+                symbols.append(f"sz{code}")
+            elif code.startswith(("4", "8")):
+                symbols.append(f"bj{code}")
+        if not symbols:
+            continue
+        try:
+            resp = requests.get(TENCENT_QUOTE_URL + ",".join(symbols), timeout=REQUEST_TIMEOUT)
+            text = resp.content.decode("gbk", errors="ignore")
+        except Exception:
+            continue
+        for line in text.splitlines():
+            if "=" not in line:
+                continue
+            parts = line.split("=", 1)[1].strip().rstrip(";").strip('"').split("~")
+            if len(parts) < 46:
+                continue
+            code = _to_code6(parts[2])
+            value = _to_float(parts[44])
+            if code and value:
+                out[code] = value
+    return out
+
+
 # ---------- 正股资产负债表（最新报告期） ----------
 
 
@@ -438,23 +512,46 @@ def _sum_positive_fields(record: Dict[str, Any], fields) -> Optional[float]:
 
 
 def _extract_financial_metrics(record: Dict[str, Any]) -> Dict[str, Any]:
-    """资产负债表单行 → 资产负债率/现金/有息负债/应付职工薪酬（金额统一亿元）。"""
+    """资产负债表单行 → 催权人口径（用户裁定 2026-12-15），金额统一亿元：
+    总现金 = 货币资金 + 流动/非流动金融资产（不含应收款项融资）；
+    偿债现金 = 总现金 − 应付职工薪酬 − max(应付账款 − 应收账款, 0)；
+    清偿后现金 = 偿债现金 − 有息负债（含一年内到期非流动负债、永续债/优先股）。"""
     assets = _to_float(record.get("TOTAL_ASSETS"))
     liabilities = _to_float(record.get("TOTAL_LIABILITIES"))
     debt_ratio = None
     if assets and liabilities is not None and assets > 0:
         debt_ratio = round(liabilities / assets * 100.0, 2)
-    broad_cash = _sum_positive_fields(record, BROAD_CASH_FIELDS)
+    total_cash = _sum_positive_fields(record, BROAD_CASH_FIELDS)
     interest_debt = _sum_positive_fields(record, INTEREST_BEARING_DEBT_FIELDS)
     staff_salary = _to_float(record.get("STAFF_SALARY_PAYABLE"))
+    accounts_payable = _to_float(record.get("ACCOUNTS_PAYABLE"))
+    accounts_receivable = _to_float(record.get("ACCOUNTS_RECE"))
+
+    def to_yi(value: Optional[float]) -> Optional[float]:
+        return round(value / 100000000.0, 4) if value is not None else None
+
+    repay_cash = None
+    if total_cash is not None:
+        payable_net = 0.0
+        if accounts_payable is not None:
+            payable_net = max(accounts_payable - (accounts_receivable or 0.0), 0.0)
+        repay_cash = total_cash - (staff_salary or 0.0) - payable_net
+    net_cash_after_debt = None
+    if repay_cash is not None and interest_debt is not None:
+        net_cash_after_debt = repay_cash - interest_debt
     return {
         "stockDebtRatio": debt_ratio,
-        "stockBroadCashYi": round(broad_cash / 100000000.0, 4) if broad_cash is not None else None,
-        "stockInterestBearingDebtYi": round(interest_debt / 100000000.0, 4) if interest_debt is not None else None,
-        "stockStaffSalaryPayableYi": round(staff_salary / 100000000.0, 4) if staff_salary is not None else None,
+        "stockBroadCashYi": to_yi(total_cash),
+        "stockRepayCashYi": to_yi(repay_cash),
+        "stockNetCashAfterDebtYi": to_yi(net_cash_after_debt),
+        "stockInterestBearingDebtYi": to_yi(interest_debt),
+        "stockStaffSalaryPayableYi": to_yi(staff_salary),
+        "stockAccountsPayableYi": to_yi(accounts_payable),
+        "stockAccountsReceivableYi": to_yi(accounts_receivable),
         "financialReportDate": (str(record.get("REPORT_DATE") or "")[:10] or None),
     }
 
+_FINANCIAL_SCHEMA = "credit_v2"
 
 def fetch_stock_financial_metrics(
     stock_codes: List[str],
@@ -465,6 +562,10 @@ def fetch_stock_financial_metrics(
 ) -> tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
     """正股最新报告期财务指标；默认 24h 缓存 + 每轮限量，不拖慢 60s 刷新。"""
     now_ts = time.time()
+    # 口径变更时使旧缓存失效（否则新字段全为 None）
+    if cache.get("financial_schema") != _FINANCIAL_SCHEMA:
+        cache["financial"] = {}
+        cache["financial_schema"] = _FINANCIAL_SCHEMA
     store = cache.setdefault("financial", {})
     result: Dict[str, Dict[str, Any]] = {}
     pending: List[str] = []

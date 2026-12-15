@@ -32,6 +32,11 @@ function yiText(value) {
   return num === null ? '--' : num.toFixed(2);
 }
 
+function ratioText(value) {
+  const num = toNumber(value);
+  return num === null ? '--' : num.toFixed(2);
+}
+
 function pctText(value) {
   const num = toNumber(value);
   return num === null ? '--' : `${num.toFixed(2)}%`;
@@ -101,9 +106,21 @@ function zlColumns(signalSets) {
     { key: 'remainingYears', label: '剩余年限', numeric: true, render: (row) => yearsText(row.remainingYears) },
     { key: 'remainingSizeYi', label: '剩余规模(亿)', numeric: true, render: (row) => yiText(row.remainingSizeYi) },
     { key: 'stockDebtRatio', label: '资产负债率', numeric: true, render: (row) => pctText(row.stockDebtRatio) },
-    { key: 'stockBroadCashYi', label: '现金(亿)', numeric: true, render: (row) => yiText(row.stockBroadCashYi) },
+    { key: 'stockBroadCashYi', label: '总现金(亿)', numeric: true, render: (row) => yiText(row.stockBroadCashYi) },
+    { key: 'stockRepayCashYi', label: '偿债现金(亿)', numeric: true,
+      title: '总现金 − 应付职工薪酬 − max(应付账款 − 应收账款, 0)',
+      render: (row) => yiText(row.stockRepayCashYi) },
+    { key: 'stockNetCashAfterDebtYi', label: '清偿后现金(亿)', numeric: true,
+      title: '偿债现金 − 有息负债（含一年内到期非流动负债、永续债/优先股）',
+      render: (row) => yiText(row.stockNetCashAfterDebtYi) },
     { key: 'stockInterestBearingDebtYi', label: '有息负债(亿)', numeric: true, render: (row) => yiText(row.stockInterestBearingDebtYi) },
     { key: 'stockStaffSalaryPayableYi', label: '应付职工薪酬(亿)', numeric: true, render: (row) => yiText(row.stockStaffSalaryPayableYi) },
+    { key: 'netCashToMarketCap', label: '净现金占市值比', numeric: true,
+      title: '清偿后现金 ÷ 正股总市值（市值取腾讯实时，财务为最新报告期）',
+      render: (row) => pctText(row.netCashToMarketCap) },
+    { key: 'cbCashCoverage', label: '转债现金覆盖倍数', numeric: true,
+      title: '偿债现金 ÷ 可转债剩余规模（每 1 元转债面值对应多少可动用现金）',
+      render: (row) => ratioText(row.cbCashCoverage) },
     { key: 'signal', label: '信号', render: (row) => renderSignal(row) },
     { key: 'exitStatus', label: '退出状态', render: renderExit },
     { key: 'buyable', label: '可买否', render: renderBuyable },
@@ -139,6 +156,10 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, events = [
           <span className="mono muted">{updateTimeText(updateTime)}</span>
         </div>
       </div>
+      <p className="muted zl-formula-note">
+        口径：总现金=货币资金+流动/非流动金融资产；偿债现金=总现金−应付职工薪酬−max(应付账款−应收账款,0)；清偿后现金=偿债现金−有息负债；
+        净现金占市值比=清偿后现金÷正股总市值；转债现金覆盖倍数=偿债现金÷可转债剩余规模（财务为最新报告期，市值/规模为实时）
+      </p>
       <SimpleDataTable
         columns={zlColumns(signalSets)}
         rows={visibleRows}

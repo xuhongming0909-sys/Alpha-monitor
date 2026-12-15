@@ -30,10 +30,22 @@ _DISPLAY_FIELDS = (
     "maturityDate", "maturityRedeemPrice", "rating", "forceRedeemStatus", "redeemActive",
     "redeemRecordDate", "redeemLastTradeDate", "buyBanFrom", "sellFrom", "isSt", "buyable",
     "buyableReason", "inTarget", "heldQty", "invalidReason",
-    "remainingSizeYi", "stockDebtRatio", "stockBroadCashYi", "valuationEndDate", "valuationEndSrc",
-    "redeemPrice",
+    "remainingSizeYi", "remainingSizeSrc", "stockMarketValueYi", "stockDebtRatio",
+    "stockBroadCashYi", "stockRepayCashYi", "stockNetCashAfterDebtYi",
+    "stockInterestBearingDebtYi", "stockStaffSalaryPayableYi",
+    "stockAccountsPayableYi", "stockAccountsReceivableYi",
+    "valuationEndDate", "valuationEndSrc",    "redeemPrice",
     "stockInterestBearingDebtYi", "stockStaffSalaryPayableYi", "financialReportDate",
 )
+
+
+def _safe_ratio(numerator: Any, denominator: Any) -> Optional[float]:
+    """指标计算：分母缺失或非正时返回 None（不填 0）。"""
+    num = _to_float(numerator)
+    den = _to_float(denominator)
+    if num is None or den is None or den <= 0:
+        return None
+    return round(num / den, 4)
 
 
 def _exit_status(row: Dict[str, Any], timeline: Dict[str, Optional[str]],
@@ -464,7 +476,10 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "buyBanFrom": timeline.get("buyBanFrom"),
             "sellFrom": timeline.get("sellFrom"),
             "exitStatus": exit_status,
-            "buyableLevel": buyable_level,
+            # 指标 1：净现金占市值比 = 清偿后现金 ÷ 正股总市值
+            "netCashToMarketCap": _safe_ratio(row.get("stockNetCashAfterDebtYi"), row.get("stockMarketValueYi")),
+            # 指标 2：转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模
+            "cbCashCoverage": _safe_ratio(row.get("stockRepayCashYi"), row.get("remainingSizeYi")),            "buyableLevel": buyable_level,
             "buyableLabel": buyable_label,
         })
     out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
@@ -530,8 +545,14 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         "missingRedeemLastTrade": missing_redeem_last_trade,
         "valuedByLastTrade": (payload.get("stats") or {}).get("valuedByLastTrade"),
         "missingRedeemPrice": (payload.get("stats") or {}).get("missingRedeemPrice"),
-        "sourceNotes": [
-            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
+        "formulaNotes": [
+            "总现金 = 货币资金 + 流动/非流动金融资产（不含应收款项融资）",
+            "偿债现金 = 总现金 − 应付职工薪酬 − max(应付账款 − 应收账款, 0)",
+            "清偿后现金 = 偿债现金 − 有息负债（含一年内到期非流动负债、永续债/优先股）",
+            "净现金占市值比 = 清偿后现金 ÷ 正股总市值",
+            "转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模",
+        ],
+        "sourceNotes": [            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
             "票息=COUPON_IR 恒定年率近似；退出窗口锚=最后交易日/停止交易日（2026-12-15 口径）",
             "调仓日=每月最后交易日（QuantHub 月频终版口径）",
         ],

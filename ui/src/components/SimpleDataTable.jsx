@@ -82,6 +82,7 @@ export default function SimpleDataTable({
                 return (
                   <th
                     key={column.key || column.label}
+                    title={column.title || undefined}
                     className={[column.numeric ? 'num' : '', isActive ? 'sort-active' : ''].filter(Boolean).join(' ')}
                     onClick={() => sortKey && handleSort(sortKey)}
                     style={{ cursor: 'pointer' }}
