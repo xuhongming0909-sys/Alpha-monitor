@@ -122,3 +122,26 @@ zl 折价 = 全市场存续可转债实时面板 + Top10 月频调仓信号 + �
 3. 本地起服：面板全量可见、信号区块正确、推送链路通
 4. 抽 3 日信号与 QuantHub 口径对照（评分公式/排名方向/门槛一致）
 5. 服务器部署后远程可达、数据在刷
+
+## 14. 运维事故与防爆（2026-12-15）
+
+**事故现象**：服务器（3.6G 内存 + 1.9G swap）ping 通但 SSH 卡在 banner exchange、HTTP 超时；控制台重启后恢复。
+
+**根因（journal 实证）**：
+- `alpha-monitor.service` 停止时 journal 报 `Consumed 9min54s CPU, 3.2G memory peak, 1.0G memory swap peak`（机器总内存 3.6G），无 OOM kill（swap 吸收后死锁）；
+- 同日 3 条 `Unit process (python3) remains running after unit stopped`：`runPython` 用 `sh -c` 起 python，exec 超时/重启只杀 sh，python 变孤儿继续吃内存；
+- 启动预加载 10 个数据集并发（每个 python 实测 180~280MB）+ 日常同步与盘中刷新锁不同 key 可并行；
+- pm2 里还挂着一个旧 `alpha-monitor`（`server/app.js` 不存在）崩湰重启，与 systemd 双管理并存；
+- journald 归档 2.9G（无上限）。
+
+**已落地修复**：
+- `deploy/alpha-monitor.service`（与服务器 `/etc/systemd/system/alpha-monitor.service`）加 `MemoryMax=2G` / `CPUQuota=80%` / `TasksMax=200` / `KillMode=control-group` / `SendSIGKILL=yes` / `TimeoutStopSec=20` / `ExecStopPost=-/usr/bin/pkill -f data_dispatch.py`；服务由 disabled 改为 enabled；
+- `data_fetch/zl_discount/fetcher.py` 入口加跨进程 `flock` 单实例锁（已有实例在跑立即返回失败，由调用方回退缓存）；
+- pm2 旧实例删除并 `pm2-ubuntu.service` disable；
+- journald `SystemMaxUse=500M` + vacuum（2.9G → 377M）；
+- 服务器 `shared/db/market_pairs.py` 因 blob 内含 CRLF + `text=auto` 清洗产生永久假 diff，导致 `deploy/sync_server.sh` 每次都 stash（已清 4 个残留 stash，备份 `/tmp/stash_backup_20261215/`），现用 `git update-index --assume-unchanged` 压住；
+- 前端 `renderExit` 一律改用后端 `exitStatus`（临近到期→到期，否则强赎），不再前端自算；风险事件数取后端 `events` 长度；更新时间改 `Asia/Shanghai` 显示。
+
+**实测基准**：单次 `python3 data_dispatch.py zl-discount` = 18.9s / 峰值 RSS 254MB；并发两个实例时第二个返回 `已有实例在运行（文件锁）`。
+
+**待观察**：启动预加载 10 数据集并发是内存峰值主因，MemoryMax=2G 下若触顶会杀单个抓取子进程（回退缓存，不影响服务）；若后续仍频繁触顶，建议把预加载改分批（涉及全局调度器，本次未改）。
