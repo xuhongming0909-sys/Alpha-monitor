@@ -32,9 +32,10 @@ function yiText(value) {
   return num === null ? '--' : num.toFixed(2);
 }
 
-function ratioText(value) {
+function ratioPctText(value) {
+  // 比率类指标（偿债市值比 / 转债现金覆盖倍数）统一以百分数展示
   const num = toNumber(value);
-  return num === null ? '--' : num.toFixed(2);
+  return num === null ? '--' : `${(num * 100).toFixed(2)}%`;
 }
 
 function pctText(value) {
@@ -116,11 +117,11 @@ function zlColumns(signalSets) {
     { key: 'stockInterestBearingDebtYi', label: '有息负债(亿)', numeric: true, render: (row) => yiText(row.stockInterestBearingDebtYi) },
     { key: 'stockStaffSalaryPayableYi', label: '应付职工薪酬(亿)', numeric: true, render: (row) => yiText(row.stockStaffSalaryPayableYi) },
     { key: 'repayCashToMarketCap', label: '偿债市值比', numeric: true,
-      title: '偿债现金 ÷ 正股总市值（市值取腾讯实时，财务为最新报告期）',
-      render: (row) => pctText(row.repayCashToMarketCap) },
+      title: '偿债现金 ÷ 正股总市值（市值取腾讯实时，财务为最新报告期），以百分数展示',
+      render: (row) => ratioPctText(row.repayCashToMarketCap) },
     { key: 'cbCashCoverage', label: '转债现金覆盖倍数', numeric: true,
-      title: '偿债现金 ÷ 可转债剩余规模（每 1 元转债面值对应多少可动用现金）',
-      render: (row) => ratioText(row.cbCashCoverage) },
+      title: '偿债现金 ÷ 可转债剩余规模（每 1 元转债面值对应多少可动用现金），以百分数展示',
+      render: (row) => ratioPctText(row.cbCashCoverage) },
     { key: 'signal', label: '信号', render: (row) => renderSignal(row) },
     { key: 'exitStatus', label: '退出状态', render: renderExit },
     { key: 'buyable', label: '可买否', render: renderBuyable },
