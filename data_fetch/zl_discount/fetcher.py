@@ -354,8 +354,13 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
         for field in ("stockDebtRatio", "stockBroadCashYi", "stockRepayCashYi",
                       "stockNetCashAfterDebtYi", "stockInterestBearingDebtYi",
                       "stockStaffSalaryPayableYi", "stockAccountsPayableYi",
-                      "stockAccountsReceivableYi", "financialReportDate"):
+                      "stockAccountsReceivableYi", "financialReportDate", "orgType"):
             row[field] = metrics_row.get(field)
+    # 金融行业（银行/保险/证券等）资产负债表结构不可比，现金催权口径不适用（数据层打标记）
+    for row in rows:
+        org_type = str(row.get("orgType") or "").strip()
+        row["indicatorExcluded"] = ("金融行业口径不适用"
+                                    if org_type in source.FINANCIAL_ORG_TYPES else None)
     if financial_stats.get("pending"):
         gaps.append(f"正股财务：本轮待补 {financial_stats['pending']} 只（每轮限量，稍后自动补齐）")
 

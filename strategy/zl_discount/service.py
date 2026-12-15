@@ -34,8 +34,7 @@ _DISPLAY_FIELDS = (
     "stockBroadCashYi", "stockRepayCashYi", "stockNetCashAfterDebtYi",
     "stockInterestBearingDebtYi", "stockStaffSalaryPayableYi",
     "stockAccountsPayableYi", "stockAccountsReceivableYi",
-    "valuationEndDate", "valuationEndSrc",    "redeemPrice",
-    "stockInterestBearingDebtYi", "stockStaffSalaryPayableYi", "financialReportDate",
+    "valuationEndDate", "valuationEndSrc", "redeemPrice", "orgType", "financialReportDate",
 )
 
 
@@ -456,6 +455,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
 
     out_rows = []
     missing_redeem_last_trade = 0
+    financial_excluded = 0
     min_remaining_days = int(cfg.get("min_remaining_days", 25))
     for row in rows:
         code = str(row.get("code") or "")
@@ -482,6 +482,11 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             buyable_level, buyable_label = 4, "4 可买"
         else:
             buyable_level, buyable_label = 0, str(reason or "不可买")
+        # 金融行业剔除标记由数据层给出（strategy 不跨层引入 data_fetch）
+        indicator_excluded = row.get("indicatorExcluded")
+        org_type = str(row.get("orgType") or "").strip()
+        if indicator_excluded:
+            financial_excluded += 1
         out_rows.append({
             **{key: row.get(key) for key in _DISPLAY_FIELDS},
             "rank": rank_map.get(code),
@@ -493,11 +498,16 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "buyBanFrom": timeline.get("buyBanFrom"),
             "sellFrom": timeline.get("sellFrom"),
             "exitStatus": exit_status,
-            # 指标 1：清偿市值比 = 清偿后现金 ÷ 正股总市值（用户裁定）
-            "netCashToMarketCap": _safe_ratio(row.get("stockNetCashAfterDebtYi"), row.get("stockMarketValueYi")),
-            # 指标 2：转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模（用户裁定）
-            "cbCashCoverage": _safe_ratio(row.get("stockRepayCashYi"), row.get("remainingSizeYi")),            "buyableLevel": buyable_level,
+            "buyableLevel": buyable_level,
             "buyableLabel": buyable_label,
+            # 指标 1：清偿市值比 = 清偿后现金 ÷ 正股总市值（用户裁定）
+            "netCashToMarketCap": (None if indicator_excluded else
+                                   _safe_ratio(row.get("stockNetCashAfterDebtYi"), row.get("stockMarketValueYi"))),
+            # 指标 2：转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模（用户裁定）
+            "cbCashCoverage": (None if indicator_excluded else
+                                _safe_ratio(row.get("stockRepayCashYi"), row.get("remainingSizeYi"))),
+            "indicatorExcluded": indicator_excluded,
+            "stockOrgType": org_type or None,
         })
     out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
 
@@ -572,6 +582,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         "excludedCodes": (payload.get("stats") or {}).get("excludedCodes", []),
         "financialStats": (payload.get("stats") or {}).get("financialStats"),
         "missingRedeemLastTrade": missing_redeem_last_trade,
+        "financialIndicatorExcluded": financial_excluded,
         "valuedByLastTrade": (payload.get("stats") or {}).get("valuedByLastTrade"),
         "missingRedeemPrice": (payload.get("stats") or {}).get("missingRedeemPrice"),
         "formulaNotes": [
@@ -581,6 +592,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "清偿市值比 = 清偿后现金 ÷ 正股总市值",
             "转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模",
             "现金保障综合排名 = 清偿市值比名次 + 转债现金覆盖倍数名次（越小越好）",
+            "金融行业（银行/保险/证券等）资产负债表不可比，三个现金指标剔除",
         ],
         "sourceNotes": [            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
             "票息=COUPON_IR 恒定年率近似；退出窗口锚=最后交易日/停止交易日（2026-12-15 口径）",

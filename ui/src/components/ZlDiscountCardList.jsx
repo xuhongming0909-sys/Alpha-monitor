@@ -32,6 +32,10 @@ function yiText(value) {
   return num === null ? '--' : num.toFixed(2);
 }
 
+function excludedText(row) {
+  return row.indicatorExcluded ? <span className="muted" title={row.indicatorExcluded}>--</span> : null;
+}
+
 function ratioPctText(value) {
   // 比率类指标（偿债市值比 / 转债现金覆盖倍数）统一以百分数展示
   const num = toNumber(value);
@@ -118,15 +122,17 @@ function zlColumns(signalSets) {
     { key: 'stockStaffSalaryPayableYi', label: '应付职工薪酬(亿)', numeric: true, render: (row) => yiText(row.stockStaffSalaryPayableYi) },
     { key: 'netCashToMarketCap', label: '清偿市值比', numeric: true,
       title: '清偿后现金 ÷ 正股总市值（市值取腾讯实时，财务为最新报告期），以百分数展示',
-      render: (row) => ratioPctText(row.netCashToMarketCap) },
+      render: (row) => excludedText(row) || ratioPctText(row.netCashToMarketCap) },
     { key: 'cbCashCoverage', label: '转债现金覆盖倍数', numeric: true,
       title: '偿债现金 ÷ 可转债剩余规模（每 1 元转债面值对应多少可动用现金），以百分数展示',
-      render: (row) => ratioPctText(row.cbCashCoverage) },
+      render: (row) => excludedText(row) || ratioPctText(row.cbCashCoverage) },
     { key: 'combinedRank', label: '现金保障综合排名', numeric: true,
       title: '清偿市值比名次 + 转债现金覆盖倍数名次（两项都是越大越好，名次相加，越小越靠前）',
-      render: (row) => (row.combinedRank === null || row.combinedRank === undefined
-        ? '--'
-        : `${row.combinedRank}（${row.netCashRank}+${row.cbCoverageRank}）`) },
+      render: (row) => {
+        if (row.indicatorExcluded) return excludedText(row);
+        if (row.combinedRank === null || row.combinedRank === undefined) return '--';
+        return `${row.combinedRank}（${row.netCashRank}+${row.cbCoverageRank}）`;
+      } },
     { key: 'signal', label: '信号', render: (row) => renderSignal(row) },
     { key: 'exitStatus', label: '退出状态', render: renderExit },
     { key: 'buyable', label: '可买否', render: renderBuyable },
@@ -164,7 +170,7 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, events = [
       </div>
       <p className="muted zl-formula-note">
         口径：总现金=货币资金+流动/非流动金融资产；偿债现金=总现金−应付职工薪酬−max(应付账款−应收账款,0)；清偿后现金=偿债现金−有息负债；
-        清偿市值比=清偿后现金÷正股总市值；转债现金覆盖倍数=偿债现金÷可转债剩余规模；现金保障综合排名=两项名次相加（越小越好）（财务为最新报告期，市值/规模为实时）
+        清偿市值比=清偿后现金÷正股总市值；转债现金覆盖倍数=偿债现金÷可转债剩余规模；现金保障综合排名=两项名次相加（越小越好）；金融行业（银行/保险/证券等）不适用已剔除（财务为最新报告期，市值/规模为实时）
       </p>
       <SimpleDataTable
         columns={zlColumns(signalSets)}

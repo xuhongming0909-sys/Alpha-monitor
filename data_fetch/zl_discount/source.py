@@ -450,6 +450,10 @@ def fetch_stock_market_value_map(stock_codes: List[str]) -> Dict[str, float]:
 # ---------- 正股资产负债表（最新报告期） ----------
 
 
+# 金融行业（银行/保险/证券等）资产负债表结构与普通企业不可比，现金催权口径不适用
+FINANCIAL_ORG_TYPES = ("银行", "保险", "证券", "信托", "期货", "金融", "非银金融")
+
+
 def _to_em_stock_symbol(stock_code: str) -> Optional[str]:
     code = _to_code6(stock_code)
     if not code:
@@ -549,9 +553,10 @@ def _extract_financial_metrics(record: Dict[str, Any]) -> Dict[str, Any]:
         "stockAccountsPayableYi": to_yi(accounts_payable),
         "stockAccountsReceivableYi": to_yi(accounts_receivable),
         "financialReportDate": (str(record.get("REPORT_DATE") or "")[:10] or None),
+        "orgType": (str(record.get("ORG_TYPE") or "").strip() or None),
     }
 
-_FINANCIAL_SCHEMA = "credit_v2"
+_FINANCIAL_SCHEMA = "credit_v3"
 
 def fetch_stock_financial_metrics(
     stock_codes: List[str],
