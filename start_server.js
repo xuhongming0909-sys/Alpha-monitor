@@ -2318,9 +2318,7 @@ function invalidateMonitorsCache() {
   monitorsCache.at = 0;
   monitorsCache.value = null;
 }
-async function getAllMonitorsCached(runtimeOptions = {}) {
-  const now = Date.now();
-  if (monitorsCache.value && now - monitorsCache.at < MONITORS_CACHE_TTL_MS) return monitorsCache.value;
+function refreshMonitorsCache(runtimeOptions = {}) {
   if (monitorsCache.inflight) return monitorsCache.inflight;
   const task = Promise.resolve(getAllMonitors(runtimeOptions))
     .then((value) => {
@@ -2335,6 +2333,18 @@ async function getAllMonitorsCached(runtimeOptions = {}) {
     });
   monitorsCache.inflight = task;
   return task;
+}
+async function getAllMonitorsCached(runtimeOptions = {}) {
+  const now = Date.now();
+  if (monitorsCache.value && now - monitorsCache.at < MONITORS_CACHE_TTL_MS) return monitorsCache.value;
+  if (monitorsCache.value) {
+    // 过期但有值：先返回旧值并后台刷新，首页不被 10+ 个 python 拖住
+    refreshMonitorsCache(runtimeOptions).catch((error) => {
+      console.error('[monitors_cache] background refresh failed:', error?.message || error);
+    });
+    return monitorsCache.value;
+  }
+  return refreshMonitorsCache(runtimeOptions);
 }
 async function upsertMonitorCached(...args) {
   const result = await upsertMonitor(...args);
