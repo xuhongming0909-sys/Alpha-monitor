@@ -169,6 +169,10 @@ plugins:
       enabled: true
       folder: strategy/lof_iopv
 data_fetch:
+  # 启动预加载分批大小（并发 10 个数据集是内存峰值主因）
+  preload_batch_size: 4
+  # 自定义监控接口缓存（每次请求要起 10+ 个 python，拖慢首页）
+  monitors_cache_ttl_ms: 60000
   realtime:
     price_refresh_interval_ms: 60000
     exchange_rate_refresh_interval_ms: 60000
@@ -291,6 +295,14 @@ data_fetch:
       vol_window: 250
       vol_min_obs: 120
       min_remaining_days: 25
+      # 定向可转债（1108xx 沪市 / 8100xx 北交所）不进面板
+      exclude_code_prefixes:
+      - '1108'
+      - '8100'
+      # 正股财务（资产负债率/现金/有息负债/应付职工薪酬）：24h 缓存，每轮限量补齐
+      financial_cache_ttl_s: 86400
+      financial_max_fetch_per_run: 60
+      financial_workers: 8
     lof_iopv:
       intraday: true
       refresh_interval_ms: 1800000

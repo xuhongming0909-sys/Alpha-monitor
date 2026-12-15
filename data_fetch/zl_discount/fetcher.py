@@ -69,7 +69,10 @@ def _merge_row(code: str, spot: Dict[str, Any], quote: Dict[str, Any], basic: Di
         return None
     if (delist and delist <= today) or (cease and cease <= today):
         return None
-    # 强赎已过最后交易日 = 已摘牌（集思录强赎列表含历史行，需挡回）
+    # 未上市（与可转债主表口径一致）：上市日晚于今天的不进面板
+    listing = metrics._to_date(basic.get("listingDate") or quote.get("listingDate"))
+    if listing and listing > today:
+        return None    # 强赎已过最后交易日 = 已摘牌（集思录强赎列表含历史行，需挡回）
     if redeem.get("redeemFlag") == "Y" and redeem_last_trade and redeem_last_trade < today:
         return None
 
@@ -226,6 +229,10 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     vol_window = int(cfg.get("vol_window", 250))
     vol_min_obs = int(cfg.get("vol_min_obs", 120))
     min_remaining_days = int(cfg.get("min_remaining_days", 25))
+    exclude_prefixes = tuple(str(item) for item in cfg.get("exclude_code_prefixes", ["1108", "8100"]))
+    financial_ttl_s = int(cfg.get("financial_cache_ttl_s", 86400))
+    financial_max_fetch = int(cfg.get("financial_max_fetch_per_run", 60))
+    financial_workers = int(cfg.get("financial_workers", 8))
 
     registry = create_state_registry()
     cache = registry["read"]("zl_discount_source_cache", "zl_discount_source_cache.json", {})
@@ -242,12 +249,19 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     redeem, stale = _retry_fetch("redeem", source.fetch_redeem_events, cache, min_size=50)
     if stale:
         stale_sources.append("jsl_redeem(缓存回退)")
+    jsl_list, stale = _retry_fetch("jsl_cb_list", source.fetch_jsl_cb_list, cache, ttl_s=_QUOTE_CACHE_TTL_S, min_size=1)
+    if stale:
+        stale_sources.append("jsl_cb_list(缓存回退)")
     registry["write"]("zl_discount_source_cache", "zl_discount_source_cache.json", cache)
     if not spot and not quote:
         return {"success": False, "error": "转债行情抓取失败（新浪/东财均空且无缓存）", "data": []}
 
     rows: List[Dict[str, Any]] = []
+    excluded_codes: List[str] = []
     for code in sorted(set(spot) | set(quote)):
+        if exclude_prefixes and code.startswith(exclude_prefixes):
+            excluded_codes.append(code)
+            continue
         merged = _merge_row(code, spot.get(code, {}), quote.get(code, {}),
                             basic.get(code, {}), redeem.get(code, {}))
         if merged:
@@ -278,6 +292,33 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
             row["premiumRate"] = round((row["price"] / row["convertValue"] - 1.0) * 100.0, 4)
     sync_stats = source.sync_missing_stock_history(stock_codes, min_rows=vol_min_obs + 10)
     sigma_map = source.load_sigma_map(stock_codes, lookback=vol_window, min_obs=vol_min_obs)
+
+    # 集思录剩余规模/强赎日（未登录只返回 30 只，覆盖率不足记缺口）
+    gaps: List[str] = []
+    for row in rows:
+        jsl_row = jsl_list.get(row["code"]) or {}
+        row["remainingSizeYi"] = jsl_row.get("remainingSizeYi")
+        row["issueSizeYi"] = jsl_row.get("issueSizeYi")
+        row["redeemDateJsl"] = jsl_row.get("redeemDateJsl")
+    if rows and sum(1 for row in rows if row.get("remainingSizeYi") is not None) < len(rows) * 0.5:
+        gaps.append(
+            f"剩余规模：集思录未登录接口仅返回 {len(jsl_list)} 只，其余留空（需 cookie 或其他源）"
+        )
+
+    # 正股财务：资产负债率/现金/有息负债/应付职工薪酬（最新报告期，24h 缓存 + 每轮限量）
+    financial_map, financial_stats = source.fetch_stock_financial_metrics(
+        stock_codes, cache, ttl_s=financial_ttl_s, max_fetch=financial_max_fetch, workers=financial_workers,
+    )
+    registry["write"]("zl_discount_source_cache", "zl_discount_source_cache.json", cache)
+    for row in rows:
+        metrics_row = financial_map.get(row.get("stockCode") or "") or {}
+        row["stockDebtRatio"] = metrics_row.get("stockDebtRatio")
+        row["stockBroadCashYi"] = metrics_row.get("stockBroadCashYi")
+        row["stockInterestBearingDebtYi"] = metrics_row.get("stockInterestBearingDebtYi")
+        row["stockStaffSalaryPayableYi"] = metrics_row.get("stockStaffSalaryPayableYi")
+        row["financialReportDate"] = metrics_row.get("financialReportDate")
+    if financial_stats.get("pending"):
+        gaps.append(f"正股财务：本轮待补 {financial_stats['pending']} 只（每轮限量，稍后自动补齐）")
 
     asof = date.today()
     invalid_counts: Dict[str, int] = {}
@@ -323,5 +364,6 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
         "tradeCalendar": source.load_trade_calendar(),
         "syncStats": sync_stats,
         "stats": {"rows": len(rows), "invalidCounts": invalid_counts, "nPaths": n_paths, "rRf": r_rf,
-                  "staleSources": stale_sources},
+                  "staleSources": stale_sources, "excludedCodes": excluded_codes,
+                  "financialStats": financial_stats, "gaps": gaps},
     }

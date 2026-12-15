@@ -145,3 +145,27 @@ zl 折价 = 全市场存续可转债实时面板 + Top10 月频调仓信号 + �
 **实测基准**：单次 `python3 data_dispatch.py zl-discount` = 18.9s / 峰值 RSS 254MB；并发两个实例时第二个返回 `已有实例在运行（文件锁）`。
 
 **待观察**：启动预加载 10 数据集并发是内存峰值主因，MemoryMax=2G 下若触顶会杀单个抓取子进程（回退缓存，不影响服务）；若后续仍频繁触顶，建议把预加载改分批（涉及全局调度器，本次未改）。
+## 15. 面板扩展（2026-12-15 二次裁定）
+
+**全量口径**：与「可转债」主表一致（已上市 + 未退市/未到期）；另外剔除定向可转债（代码前缀 `1108`（沪市）/`8100`（北交所），配置 `data_fetch.plugins.zl_discount.exclude_code_prefixes`）。
+
+**退出状态（强赎优先）**：
+- 有强赎公告（`redeemActive`）→ `强赎（最后交易日 X）`；缺最后交易日时写 `--` 并计入 `meta.missingRedeemLastTrade`；
+- 无强赎公告且剩余交易日 < `min_remaining_days` → `到期（到期日）`；
+- 其余 `正常`；任何行只要有最后交易日数据就写出来。
+- 监控事件同口径：强赎卖出窗/禁买窗优先，到期临近其次。
+
+**新增列**：
+| 列 | 字段 | 口径 |
+|---|---|---|
+| 序号 | 前端行号 | 从 1 连续编号，不再出现 `--` |
+| 剩余年限 | `remainingYears` | 按到期日折算（年） |
+| 剩余规模 | `remainingSizeYi` | 集思录 `curr_iss_amt`（亿元）；**数据缺口**：未登录接口只返回 30 只，其余留空并登记 `meta.gaps`，不用发行规模冒充 |
+| 资产负债率 | `stockDebtRatio` | 正股最新报告期 `TOTAL_LIABILITIES / TOTAL_ASSETS × 100` |
+| 现金 | `stockBroadCashYi` | 与「小额刚兑」同口径：广义现金科目合计（MONETARYFUNDS/TRADE_FINASSET/…共 13 项），亿元 |
+| 有息负债 | `stockInterestBearingDebtYi` | 与「小额刚兑」同口口径：短借/长借/应付债券/租赁负债等 10 项合计，亿元 |
+| 应付职工薪酬 | `stockStaffSalaryPayableYi` | `STAFF_SALARY_PAYABLE`，亿元 |
+
+**财务数据链**：东财 F10（`Index` 取 companyType → `zcfzbDateAjaxNew` 取最新报告期 → `zcfzbAjaxNew` 取单期资产负债表），每只 3 个请求；缓存 `zl_discount_source_cache.json` 的 `financial` 子键，TTL `financial_cache_ttl_s`（默认 24h），每轮最多补 `financial_max_fetch_per_run`（默认 60）只，并发 `financial_workers`（默认 8）；本轮未补齐的只数写入 `meta.gaps`。
+
+**摘要行**：只留风险事件数 + 更新时间；调仓日/下次调仓/现金与面板无关，已剔除。

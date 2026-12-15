@@ -4,7 +4,6 @@
 import React from 'react';
 import SimpleDataTable from './SimpleDataTable.jsx';
 import {
-  formatNumber,
   pickText,
   rowMatchesQuery,
   signedClass,
@@ -21,6 +20,21 @@ function scoreText(value) {
   if (num === null) return '--';
   const pct = num * 100;
   return `${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%`;
+}
+
+function yearsText(value) {
+  const num = toNumber(value);
+  return num === null ? '--' : num.toFixed(2);
+}
+
+function yiText(value) {
+  const num = toNumber(value);
+  return num === null ? '--' : num.toFixed(2);
+}
+
+function pctText(value) {
+  const num = toNumber(value);
+  return num === null ? '--' : `${num.toFixed(2)}%`;
 }
 
 function renderSignal(row, signalSets) {
@@ -68,6 +82,7 @@ const SEARCH_FIELDS = ['bondName', 'code', 'stockName', 'stockCode'];
 
 function zlColumns(signalSets) {
   return [
+    { key: 'seq', label: '序号', numeric: true, render: (row, index) => index + 1 },
     { key: 'rank', label: '排名', numeric: true, render: (row) => row.rank ?? '--' },
     { key: 'bondName', label: '转债', render: (row) => pickText(row.bondName) },
     { key: 'code', label: '代码', render: (row) => <span className="mono">{pickText(row.code)}</span> },
@@ -78,6 +93,12 @@ function zlColumns(signalSets) {
     { key: 'convertPrice', label: '转股价', numeric: true, render: (row) => priceText(row.convertPrice) },
     { key: 'theoryPrice', label: '理论价', numeric: true, render: (row) => priceText(row.theoryPrice) },
     { key: 'discountScore', label: '折价率', numeric: true, className: (row) => signedClass(toNumber(row.discountScore) ?? 0), render: (row) => scoreText(row.discountScore) },
+    { key: 'remainingYears', label: '剩余年限', numeric: true, render: (row) => yearsText(row.remainingYears) },
+    { key: 'remainingSizeYi', label: '剩余规模(亿)', numeric: true, render: (row) => yiText(row.remainingSizeYi) },
+    { key: 'stockDebtRatio', label: '资产负债率', numeric: true, render: (row) => pctText(row.stockDebtRatio) },
+    { key: 'stockBroadCashYi', label: '现金(亿)', numeric: true, render: (row) => yiText(row.stockBroadCashYi) },
+    { key: 'stockInterestBearingDebtYi', label: '有息负债(亿)', numeric: true, render: (row) => yiText(row.stockInterestBearingDebtYi) },
+    { key: 'stockStaffSalaryPayableYi', label: '应付职工薪酬(亿)', numeric: true, render: (row) => yiText(row.stockStaffSalaryPayableYi) },
     { key: 'signal', label: '信号', render: (row) => renderSignal(row, signalSets) },
     { key: 'exitStatus', label: '退出状态', render: renderExit },
     { key: 'buyable', label: '可买否', render: renderBuyable },
@@ -109,9 +130,6 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, events = [
           <h2>zl 折价（{visibleRows.length} 只）</h2>
         </div>
         <div className="zl-signals-bar compact">
-          <span>调仓日：<strong>{signals?.isRebalanceDay ? '是' : '否'}</strong></span>
-          <span>下次：<strong>{pickText(signals?.nextRebalanceDate, '--')}</strong></span>
-          <span>现金：<strong className="mono">{formatNumber(signals?.cashYuan)}</strong> 元</span>
           {eventsCount > 0 && <span className="risk-text">风险事件 {eventsCount}</span>}
           <span className="mono muted">{updateTimeText(updateTime)}</span>
         </div>

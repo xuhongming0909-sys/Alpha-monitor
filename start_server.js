@@ -2133,7 +2133,11 @@ async function runDataJobsCycle(context = 'tick', options = {}) {
   try {
     if (options.preloadDatasets) {
       const preloadKeys = ['exchangeRate', 'ah', 'ab', 'cbArb', 'lofArb', 'cbRightsIssue', 'merger', 'eventArb', 'ipo', 'bonds'];
-      await Promise.allSettled(preloadKeys.map((key) => getDataset(key)));
+      const preloadBatchSize = Math.max(1, toIntConfig(APP_CONFIG?.data_fetch?.preload_batch_size, 4));
+      for (let index = 0; index < preloadKeys.length; index += preloadBatchSize) {
+        const batch = preloadKeys.slice(index, index + preloadBatchSize);
+        await Promise.allSettled(batch.map((key) => getDataset(key)));
+      }
       details.preloadedDatasets = preloadKeys;
     }
 
@@ -2306,6 +2310,42 @@ const {
   upsertMonitor,
   deleteMonitor,
 } = customMonitorRuntimeService;
+
+// 自定义监控结果缓存：单次请求要起 10+ 个 python 子进程，拖慢首页加载
+const MONITORS_CACHE_TTL_MS = toIntConfig(APP_CONFIG?.data_fetch?.monitors_cache_ttl_ms, 60 * 1000);
+const monitorsCache = { at: 0, value: null, inflight: null };
+function invalidateMonitorsCache() {
+  monitorsCache.at = 0;
+  monitorsCache.value = null;
+}
+async function getAllMonitorsCached(runtimeOptions = {}) {
+  const now = Date.now();
+  if (monitorsCache.value && now - monitorsCache.at < MONITORS_CACHE_TTL_MS) return monitorsCache.value;
+  if (monitorsCache.inflight) return monitorsCache.inflight;
+  const task = Promise.resolve(getAllMonitors(runtimeOptions))
+    .then((value) => {
+      monitorsCache.value = value;
+      monitorsCache.at = Date.now();
+      monitorsCache.inflight = null;
+      return value;
+    })
+    .catch((error) => {
+      monitorsCache.inflight = null;
+      throw error;
+    });
+  monitorsCache.inflight = task;
+  return task;
+}
+async function upsertMonitorCached(...args) {
+  const result = await upsertMonitor(...args);
+  invalidateMonitorsCache();
+  return result;
+}
+async function deleteMonitorCached(...args) {
+  const result = await deleteMonitor(...args);
+  invalidateMonitorsCache();
+  return result;
+}
 
 const {
   loadPortfolio,
@@ -2877,7 +2917,7 @@ async function collectSummaryDatasets() {
     getDataset('ab'),
     getDataset('ipo'),
     getDataset('bonds'),
-    getAllMonitors(),
+    getAllMonitorsCached(),
   ]);
   const yesterday = shiftShanghaiDate(getShanghaiParts().date, -1);
   return {
@@ -3172,9 +3212,9 @@ registerDashboardRoutes({
   sendSuccess,
   sendError,
   sendServiceResult,
-  getAllMonitors,
-  upsertMonitor,
-  deleteMonitor,
+  getAllMonitors: getAllMonitorsCached,
+  upsertMonitor: upsertMonitorCached,
+  deleteMonitor: deleteMonitorCached,
   loadPortfolio,
   refreshPortfolio,
   addDividendStock,

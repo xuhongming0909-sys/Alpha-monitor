@@ -30,7 +30,25 @@ _DISPLAY_FIELDS = (
     "maturityDate", "maturityRedeemPrice", "rating", "forceRedeemStatus", "redeemActive",
     "redeemRecordDate", "redeemLastTradeDate", "buyBanFrom", "sellFrom", "isSt", "buyable",
     "buyableReason", "inTarget", "heldQty", "invalidReason",
+    "remainingSizeYi", "issueSizeYi", "redeemDateJsl", "stockDebtRatio", "stockBroadCashYi",
+    "stockInterestBearingDebtYi", "stockStaffSalaryPayableYi", "financialReportDate",
 )
+
+
+def _exit_status(row: Dict[str, Any], timeline: Dict[str, Optional[str]],
+                 maturity_near: bool, maturity: Optional[date]) -> tuple[str, bool]:
+    """退出状态（2026-12-15 二次裁定）：强赎优先并写出最后交易日；
+    无强赎公告且临近到期才标到期；有最后交易日数据的一律写出。
+    返回 (文本, 强赎但缺最后交易日)。"""
+    redeem_active = bool(row.get("redeemActive"))
+    last_trade = row.get("redeemLastTradeDate") or timeline.get("anchorDate")
+    if redeem_active:
+        return f"强赎（最后交易日 {last_trade or '--'}）", not last_trade
+    if maturity_near and maturity:
+        suffix = f"·最后交易日 {last_trade}" if last_trade else ""
+        return f"到期（{maturity.isoformat()}{suffix}）", False
+    suffix = f"（最后交易日 {last_trade}）" if last_trade else ""
+    return f"正常{suffix}", False
 
 
 # ---------- 配置与状态 ----------
@@ -350,16 +368,16 @@ def build_events(rows: List[Dict[str, Any]], timelines: Dict[str, Dict[str, Opti
         timeline = timelines.get(code, {})
         maturity = _to_date(row.get("maturityDate"))
         candidates: List[Dict[str, Any]] = []
-        # 临近到期优先标"到期"（到期赎回也归到期），否则强赎窗（用户口径 2026-12-15）
-        if maturity and maturity > today and trading_days_until(maturity, today, calendar) < min_remaining:
-            candidates.append({"type": "maturity_warning", "date": maturity.isoformat(),
-                               "note": f"到期临近：{maturity.isoformat()} 停止交易（到期富余不足 {min_remaining} 交易日，禁买）"})
-        elif row.get("redeemActive") and timeline.get("sellFrom") and today.isoformat() >= timeline["sellFrom"]:
+        # 强赎优先（与退出状态列同口径，2026-12-15 二次裁定），无强赎公告才看到期临近
+        if row.get("redeemActive") and timeline.get("sellFrom") and today.isoformat() >= timeline["sellFrom"]:
             candidates.append({"type": "redeem_sell", "date": timeline["sellFrom"],
                                "note": f"强赎卖出窗：最后交易日{timeline.get('anchorDate')}−5 交易日起加急卖出"})
         elif row.get("redeemActive") and timeline.get("buyBanFrom") and today.isoformat() >= timeline["buyBanFrom"]:
             candidates.append({"type": "redeem_buy_ban", "date": timeline["buyBanFrom"],
                                "note": f"强赎禁买窗：最后交易日{timeline.get('anchorDate')}−10 自然日起禁买"})
+        elif maturity and maturity > today and trading_days_until(maturity, today, calendar) < min_remaining:
+            candidates.append({"type": "maturity_warning", "date": maturity.isoformat(),
+                               "note": f"到期临近：{maturity.isoformat()} 停止交易（到期富余不足 {min_remaining} 交易日，禁买）"})
         for event in candidates:
             events.append({
                 "type": event["type"], "code": code,
@@ -415,6 +433,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
 
     target_set = set(plan["target"])
     out_rows = []
+    missing_redeem_last_trade = 0
     min_remaining_days = int(cfg.get("min_remaining_days", 25))
     for row in rows:
         code = str(row.get("code") or "")
@@ -427,13 +446,9 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             maturity and maturity > today
             and trading_days_until(maturity, today, cal_dates) < min_remaining_days
         )
-        if maturity_near and maturity:
-            exit_status = f"到期（{maturity.isoformat()}）"
-        elif row.get("redeemActive"):
-            last_trade = row.get("redeemLastTradeDate") or timeline.get("anchorDate") or "--"
-            exit_status = f"强赎（最后交易日 {last_trade}）"
-        else:
-            exit_status = "正常"
+        exit_status, missing_last_trade = _exit_status(row, timeline, maturity_near, maturity)
+        if missing_last_trade:
+            missing_redeem_last_trade += 1
         out_rows.append({
             **{key: row.get(key) for key in _DISPLAY_FIELDS},
             "rank": rank_map.get(code),
@@ -492,7 +507,10 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         "invalidCounts": (payload.get("stats") or {}).get("invalidCounts", {}),
         "staleSources": (payload.get("stats") or {}).get("staleSources", []),
         "syncStats": payload.get("syncStats"),
-        "sourceNotes": [
+        "gaps": (payload.get("stats") or {}).get("gaps", []),
+        "excludedCodes": (payload.get("stats") or {}).get("excludedCodes", []),
+        "financialStats": (payload.get("stats") or {}).get("financialStats"),
+        "missingRedeemLastTrade": missing_redeem_last_trade,        "sourceNotes": [
             "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
             "票息=COUPON_IR 恒定年率近似；退出窗口锚=最后交易日/停止交易日（2026-12-15 口径）",
             "调仓日=每月最后交易日（QuantHub 月频终版口径）",

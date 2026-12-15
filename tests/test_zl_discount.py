@@ -292,5 +292,73 @@ class TestFetchLock(unittest.TestCase):
         fetcher._release_fetch_lock(again)
 
 
+class TestExitStatusRule(unittest.TestCase):
+    def test_redeem_wins_over_near_maturity(self):
+        from strategy.zl_discount.service import _exit_status
+        status, missing = _exit_status(
+            {"redeemActive": True, "redeemLastTradeDate": "2026-12-17"},
+            {"anchorDate": "2026-12-17"}, True, date(2026, 12, 23))
+        self.assertEqual(status, "强赎（最后交易日 2026-12-17）")
+        self.assertFalse(missing)
+
+    def test_redeem_without_last_trade_is_flagged(self):
+        from strategy.zl_discount.service import _exit_status
+        status, missing = _exit_status({"redeemActive": True}, {}, False, None)
+        self.assertEqual(status, "强赎（最后交易日 --）")
+        self.assertTrue(missing)
+
+    def test_near_maturity_without_redeem_is_maturity(self):
+        from strategy.zl_discount.service import _exit_status
+        status, _ = _exit_status({"redeemActive": False}, {}, True, date(2026, 12, 23))
+        self.assertEqual(status, "到期（2026-12-23）")
+
+    def test_normal_row(self):
+        from strategy.zl_discount.service import _exit_status
+        status, _ = _exit_status({}, {}, False, None)
+        self.assertEqual(status, "正常")
+
+
+class TestFinancialMetrics(unittest.TestCase):
+    def test_extract_metrics_from_balance_sheet(self):
+        from data_fetch.zl_discount import source
+        record = {
+            "REPORT_DATE": "2026-09-30 00:00:00",
+            "TOTAL_ASSETS": 20000000000.0,
+            "TOTAL_LIABILITIES": 8000000000.0,
+            "MONETARYFUNDS": 3000000000.0,
+            "TRADE_FINASSET": 1000000000.0,
+            "SHORT_LOAN": 2000000000.0,
+            "LONG_LOAN": 500000000.0,
+            "STAFF_SALARY_PAYABLE": 200000000.0,
+        }
+        metrics = source._extract_financial_metrics(record)
+        self.assertEqual(metrics["stockDebtRatio"], 40.0)
+        self.assertAlmostEqual(metrics["stockBroadCashYi"], 40.0)
+        self.assertAlmostEqual(metrics["stockInterestBearingDebtYi"], 25.0)
+        self.assertAlmostEqual(metrics["stockStaffSalaryPayableYi"], 2.0)
+        self.assertEqual(metrics["financialReportDate"], "2026-09-30")
+
+    def test_missing_fields_stay_none(self):
+        from data_fetch.zl_discount import source
+        metrics = source._extract_financial_metrics({})
+        self.assertIsNone(metrics["stockDebtRatio"])
+        self.assertIsNone(metrics["stockBroadCashYi"])
+        self.assertIsNone(metrics["stockInterestBearingDebtYi"])
+        self.assertIsNone(metrics["stockStaffSalaryPayableYi"])
+
+
+class TestUniverseFilter(unittest.TestCase):
+    def test_unlisted_bond_is_excluded(self):
+        from data_fetch.zl_discount.fetcher import _merge_row
+        row = _merge_row(
+            "110001",
+            {"price": 100.0, "bondName": "X"},
+            {},
+            {"listingDate": "2099-01-01", "maturityDate": "2030-01-01"},
+            {},
+        )
+        self.assertIsNone(row)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

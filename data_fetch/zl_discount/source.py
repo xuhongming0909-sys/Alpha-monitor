@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
@@ -26,6 +28,21 @@ REQUEST_TIMEOUT = 20
 EASTMONEY_DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 EASTMONEY_QUOTE_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 JSL_REDEEM_URL = "https://www.jisilu.cn/data/cbnew/redeem_list/"
+JSL_CB_LIST_URL = "https://www.jisilu.cn/data/cbnew/cb_list_new/"
+# 正股资产负债表（东财 F10），口径与「小额刚兑」一致：现金=广义现金科目合计，有息负债=有息负债科目合计
+EM_F10_INDEX_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/Index"
+EM_F10_DATES_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/zcfzbDateAjaxNew"
+EM_F10_BALANCE_URL = "https://emweb.securities.eastmoney.com/PC_HSF10/NewFinanceAnalysis/zcfzbAjaxNew"
+BROAD_CASH_FIELDS = (
+    "MONETARYFUNDS", "TRADE_FINASSET", "TRADE_FINASSET_NOTFVTPL", "FVTPL_FINASSET",
+    "APPOINT_FVTPL_FINASSET", "DERIVE_FINASSET", "CREDITOR_INVEST", "OTHER_CREDITOR_INVEST",
+    "AMORTIZE_COST_FINASSET", "AMORTIZE_COST_NCFINASSET", "FVTOCI_FINASSET", "FVTOCI_NCFINASSET",
+    "OTHER_NONCURRENT_FINASSET",
+)
+INTEREST_BEARING_DEBT_FIELDS = (
+    "SHORT_LOAN", "BORROW_FUND", "SHORT_BOND_PAYABLE", "LONG_LOAN", "BOND_PAYABLE",
+    "SUBBOND_PAYABLE", "LEASE_LIAB", "LONG_PAYABLE", "PREFERRED_SHARES_PAYBALE", "PERPETUAL_BOND_PAYBALE",
+)
 MAX_HISTORY_SYNC_WORKERS = 8
 HISTORY_LOOKBACK_DAYS = 620
 
@@ -283,6 +300,188 @@ def fetch_redeem_events() -> Dict[str, Dict[str, Any]]:
             "satisfiedCount": str(cell.get("redeem_count") or "").strip() or None,
         }
     return out
+
+
+# ---------- 集思录可转债列表（剩余规模/剩余年限/强赎日） ----------
+
+
+def _load_jisilu_cookie() -> str:
+    """与可转债主表同源：优先环境变量，其次项目 .env。"""
+    cookie = os.getenv("JISILU_COOKIE", "").strip()
+    if cookie:
+        return cookie
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), ".env")
+    try:
+        with open(env_path, encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("JISILU_COOKIE="):
+                    return line.split("=", 1)[1].strip()
+    except Exception:
+        return ""
+    return ""
+
+
+def fetch_jsl_cb_list() -> Dict[str, Dict[str, Any]]:
+    """集思录可转债列表：剩余规模 curr_iss_amt（亿元）、剩余年限 year_left、强赎日 redeem_dt。
+    接口对未登录/非会员只返回 30 只，覆盖率不足由调用方登记缺口，不用发行规模冒充。"""
+    pairs = [
+        ("fprice", ""), ("tprice", ""), ("curr_iss_amt", ""), ("volume", ""), ("svolume", ""),
+        ("premium_rt", ""), ("ytm_rt", ""), ("market", ""), ("rating_cd", ""), ("is_search", "N"),
+        ("market_cd[]", "shmb"), ("market_cd[]", "shkc"), ("market_cd[]", "szmb"),
+        ("market_cd[]", "szcy"), ("market_cd[]", "bj"),
+        ("btype", ""), ("listed", "Y"), ("qflag", "N"), ("sw_cd", ""), ("bond_ids", ""),
+        ("rp", "500"),
+    ]
+    headers = dict(_JSL_HEADERS)
+    cookie = _load_jisilu_cookie()
+    if cookie:
+        headers["cookie"] = cookie
+    try:
+        resp = requests.post(
+            JSL_CB_LIST_URL,
+            params={"___jsl": f"LST___t={int(time.time() * 1000)}"},
+            data=pairs,
+            headers=headers,
+            timeout=REQUEST_TIMEOUT,
+        )
+        rows = (resp.json() or {}).get("rows") or []
+    except Exception:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for item in rows:
+        cell = item.get("cell") or item
+        code = _to_code6(cell.get("bond_id"))
+        if not code:
+            continue
+        out[code] = {
+            "remainingSizeYi": _to_float(cell.get("curr_iss_amt")),
+            "issueSizeYi": _to_float(cell.get("orig_iss_amt")),
+            "remainingYearsJsl": _to_float(cell.get("year_left")),
+            "redeemDateJsl": _to_date_str(cell.get("redeem_dt")),
+            "maturityDateJsl": _to_date_str(cell.get("maturity_dt")),
+        }
+    return out
+
+
+# ---------- 正股资产负债表（最新报告期） ----------
+
+
+def _to_em_stock_symbol(stock_code: str) -> Optional[str]:
+    code = _to_code6(stock_code)
+    if not code:
+        return None
+    if code.startswith("6"):
+        return f"SH{code}"
+    if code.startswith(("0", "3")):
+        return f"SZ{code}"
+    if code.startswith(("4", "8")):
+        return f"BJ{code}"
+    return None
+
+
+def _fetch_balance_sheet_latest(stock_code: str) -> Optional[Dict[str, Any]]:
+    """东财 F10 最新报告期资产负债表单行（3 个请求，不用 akshare 的全历史翻页）。"""
+    symbol = _to_em_stock_symbol(stock_code)
+    if not symbol:
+        return None
+    try:
+        index_html = requests.get(
+            EM_F10_INDEX_URL, params={"type": "web", "code": symbol.lower()}, timeout=REQUEST_TIMEOUT
+        ).text
+    except Exception:
+        return None
+    matched = re.search(r'id="hidctype"[^>]*value="([^"]+)"', index_html)
+    if not matched:
+        return None
+    company_type = matched.group(1)
+    try:
+        dates_payload = requests.get(
+            EM_F10_DATES_URL,
+            params={"companyType": company_type, "reportDateType": "0", "code": symbol},
+            timeout=REQUEST_TIMEOUT,
+        ).json()
+    except Exception:
+        return None
+    dates = [str(row.get("REPORT_DATE")) for row in (dates_payload.get("data") or []) if row.get("REPORT_DATE")]
+    if not dates:
+        return None
+    latest = max(dates)
+    try:
+        balance_payload = requests.get(
+            EM_F10_BALANCE_URL,
+            params={
+                "companyType": company_type, "reportDateType": "0", "reportType": "1",
+                "dates": latest, "code": symbol,
+            },
+            timeout=REQUEST_TIMEOUT,
+        ).json()
+    except Exception:
+        return None
+    rows = balance_payload.get("data") or []
+    return rows[0] if rows else None
+
+
+def _sum_positive_fields(record: Dict[str, Any], fields) -> Optional[float]:
+    values = [_to_float(record.get(field)) for field in fields]
+    values = [value for value in values if value is not None and value > 0]
+    return float(sum(values)) if values else None
+
+
+def _extract_financial_metrics(record: Dict[str, Any]) -> Dict[str, Any]:
+    """资产负债表单行 → 资产负债率/现金/有息负债/应付职工薪酬（金额统一亿元）。"""
+    assets = _to_float(record.get("TOTAL_ASSETS"))
+    liabilities = _to_float(record.get("TOTAL_LIABILITIES"))
+    debt_ratio = None
+    if assets and liabilities is not None and assets > 0:
+        debt_ratio = round(liabilities / assets * 100.0, 2)
+    broad_cash = _sum_positive_fields(record, BROAD_CASH_FIELDS)
+    interest_debt = _sum_positive_fields(record, INTEREST_BEARING_DEBT_FIELDS)
+    staff_salary = _to_float(record.get("STAFF_SALARY_PAYABLE"))
+    return {
+        "stockDebtRatio": debt_ratio,
+        "stockBroadCashYi": round(broad_cash / 100000000.0, 4) if broad_cash is not None else None,
+        "stockInterestBearingDebtYi": round(interest_debt / 100000000.0, 4) if interest_debt is not None else None,
+        "stockStaffSalaryPayableYi": round(staff_salary / 100000000.0, 4) if staff_salary is not None else None,
+        "financialReportDate": (str(record.get("REPORT_DATE") or "")[:10] or None),
+    }
+
+
+def fetch_stock_financial_metrics(
+    stock_codes: List[str],
+    cache: Dict[str, Any],
+    ttl_s: int = 86400,
+    max_fetch: int = 60,
+    workers: int = 8,
+) -> tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
+    """正股最新报告期财务指标；默认 24h 缓存 + 每轮限量，不拖慢 60s 刷新。"""
+    now_ts = time.time()
+    store = cache.setdefault("financial", {})
+    result: Dict[str, Dict[str, Any]] = {}
+    pending: List[str] = []
+    for code in sorted(set(code for code in stock_codes if code)):
+        entry = store.get(code) or {}
+        if entry and (now_ts - float(entry.get("fetchedAtTs") or 0)) < ttl_s:
+            result[code] = entry.get("metrics") or {}
+        else:
+            pending.append(code)
+    fetched = 0
+    if pending:
+        batch = pending[:max(0, int(max_fetch))]
+        with ThreadPoolExecutor(max_workers=max(1, min(int(workers), len(batch)))) as executor:
+            for code, record in zip(batch, executor.map(_fetch_balance_sheet_latest, batch)):
+                if not record:
+                    continue
+                metrics_row = _extract_financial_metrics(record)
+                result[code] = metrics_row
+                store[code] = {"metrics": metrics_row, "fetchedAtTs": now_ts}
+                fetched += 1
+    stats = {
+        "requested": len(pending),
+        "fetched": fetched,
+        "cached": len(result) - fetched,
+        "pending": max(0, len(pending) - fetched),
+    }
+    return result, stats
 
 
 # ---------- 正股历史（共享库 + 缺券增量补） ----------
