@@ -254,11 +254,10 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     if stale:
         stale_sources.append("jsl_redeem(缓存回退)")
     # 剩余规模：东财行情中心比价表（实时、全市场、无需 cookie），每轮重拉
-    board_map = source.fetch_em_cb_board_map()
-    if not board_map:
-        board_map, stale = _retry_fetch("em_cb_board", source.fetch_em_cb_board_map, cache, min_size=100)
-        if stale:
-            stale_sources.append("em_cb_board(缓存回退)")
+    # 每轮重拉（ttl=0），成功即写缓存，失败回退上一次成功快照
+    board_map, stale = _retry_fetch("em_cb_board", source.fetch_em_cb_board_map, cache, min_size=100)
+    if stale:
+        stale_sources.append("em_cb_board(缓存回退)")
     registry["write"]("zl_discount_source_cache", "zl_discount_source_cache.json", cache)
     if not spot and not quote:
         return {"success": False, "error": "转债行情抓取失败（新浪/东财均空且无缓存）", "data": []}
