@@ -4,7 +4,6 @@
 import React from 'react';
 import SimpleDataTable from './SimpleDataTable.jsx';
 import {
-  formatDate,
   formatNumber,
   pickText,
   rowMatchesQuery,
@@ -34,16 +33,30 @@ function renderSignal(row, signalSets) {
 }
 
 function renderExit(row) {
-  const redeemActive = row.redeemActive || String(row.forceRedeemStatus || '').startsWith('已公告强赎');
-  if (redeemActive) {
-    const lastTrade = pickText(row.redeemLastTradeDate, '');
-    return <span className="risk-text">强赎{lastTrade ? ` · 末日 ${lastTrade.slice(5)}` : ''}</span>;
+  // 退出状态一律以后端 exitStatus 为准（用户口径 2026-12-15：临近到期→到期，否则强赎），
+  // 前端自算会把“已公告强赎 + 临近到期”的券（如金诚转债）误标为强赎
+  const status = String(row.exitStatus || '').trim();
+  const date = (status.match(/\d{4}-\d{2}-\d{2}/) || [])[0];
+  if (status.startsWith('强赎')) {
+    return <span className="risk-text">{date ? `强赎 · 末日 ${date.slice(5)}` : '强赎'}</span>;
   }
-  const days = toNumber(row.remainingDays);
-  if (days !== null && days <= 30) {
-    return <span className="warn-text">到期 · {formatDate(row.maturityDate)}</span>;
+  if (status.startsWith('到期')) {
+    return <span className="warn-text">{date ? `到期 · ${date}` : '到期'}</span>;
   }
-  return <span className="muted">正常</span>;
+  return <span className="muted">{status || '--'}</span>;
+}
+
+function updateTimeText(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }
 
 function renderBuyable(row) {
@@ -71,13 +84,13 @@ function zlColumns(signalSets) {
   ];
 }
 
-export default function ZlDiscountCardList({ rows = [], signals = {}, updateTime = '', searchQuery = '', loadError = '' }) {
+export default function ZlDiscountCardList({ rows = [], signals = {}, events = [], updateTime = '', searchQuery = '', loadError = '' }) {
   const visibleRows = rows.filter((row) => rowMatchesQuery(row, searchQuery, SEARCH_FIELDS));
   const signalSets = {
     buy: new Set((Array.isArray(signals?.buy) ? signals.buy : []).map((x) => String(x.symbol ?? x))),
     sell: new Set((Array.isArray(signals?.sell) ? signals.sell : []).map((x) => String(x.symbol ?? x))),
   };
-  const eventsCount = rows.filter((r) => r.redeemActive || (toNumber(r.remainingDays) !== null && toNumber(r.remainingDays) <= 30)).length;
+  const eventsCount = Array.isArray(events) ? events.length : 0;
 
   if (loadError) {
     return (
@@ -100,7 +113,7 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, updateTime
           <span>下次：<strong>{pickText(signals?.nextRebalanceDate, '--')}</strong></span>
           <span>现金：<strong className="mono">{formatNumber(signals?.cashYuan)}</strong> 元</span>
           {eventsCount > 0 && <span className="risk-text">风险事件 {eventsCount}</span>}
-          <span className="mono muted">{updateTime ? updateTime.slice(5, 16).replace('T', ' ') : ''}</span>
+          <span className="mono muted">{updateTimeText(updateTime)}</span>
         </div>
       </div>
       <SimpleDataTable

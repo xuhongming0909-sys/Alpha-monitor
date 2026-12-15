@@ -507,6 +507,7 @@ function ConvertiblePage({ rows, smallRows, rightsIssueData, zlDiscountData = {}
         <ZlDiscountCardList
           rows={toArray(zlDiscountData.rows)}
           signals={zlDiscountData.signals || {}}
+          events={toArray(zlDiscountData.events)}
           updateTime={zlUpdatedAt}
           searchQuery={searchQuery}
           loadError={zlError}
