@@ -478,8 +478,8 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "exitStatus": exit_status,
             # 指标 1：偿债市值比 = 偿债现金 ÷ 正股总市值（用户裁定）
             "repayCashToMarketCap": _safe_ratio(row.get("stockRepayCashYi"), row.get("stockMarketValueYi")),
-            # 指标 2：转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模
-            "cbCashCoverage": _safe_ratio(row.get("stockRepayCashYi"), row.get("remainingSizeYi")),            "buyableLevel": buyable_level,
+            # 指标 2：转债清偿覆盖倍数 = 清偿后现金 ÷ 可转债剩余规模（用户裁定）
+            "cbCashCoverage": _safe_ratio(row.get("stockNetCashAfterDebtYi"), row.get("remainingSizeYi")),            "buyableLevel": buyable_level,
             "buyableLabel": buyable_label,
         })
     out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
@@ -550,7 +550,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "偿债现金 = 总现金 − 应付职工薪酬 − max(应付账款 − 应收账款, 0)",
             "清偿后现金 = 偿债现金 − 有息负债（含一年内到期非流动负债、永续债/优先股）",
             "偿债市值比 = 偿债现金 ÷ 正股总市值",
-            "转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模",
+            "转债清偿覆盖倍数 = 清偿后现金 ÷ 可转债剩余规模",
         ],
         "sourceNotes": [            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
             "票息=COUPON_IR 恒定年率近似；退出窗口锚=最后交易日/停止交易日（2026-12-15 口径）",

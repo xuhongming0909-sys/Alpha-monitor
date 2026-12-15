@@ -119,8 +119,8 @@ function zlColumns(signalSets) {
     { key: 'repayCashToMarketCap', label: '偿债市值比', numeric: true,
       title: '偿债现金 ÷ 正股总市值（市值取腾讯实时，财务为最新报告期），以百分数展示',
       render: (row) => ratioPctText(row.repayCashToMarketCap) },
-    { key: 'cbCashCoverage', label: '转债现金覆盖倍数', numeric: true,
-      title: '偿债现金 ÷ 可转债剩余规模（每 1 元转债面值对应多少可动用现金），以百分数展示',
+    { key: 'cbCashCoverage', label: '转债清偿覆盖倍数', numeric: true,
+      title: '清偿后现金 ÷ 可转债剩余规模（扣完其他有息负债后，每 1 元转债面值还剩多少现金），以百分数展示',
       render: (row) => ratioPctText(row.cbCashCoverage) },
     { key: 'signal', label: '信号', render: (row) => renderSignal(row) },
     { key: 'exitStatus', label: '退出状态', render: renderExit },
@@ -159,7 +159,7 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, events = [
       </div>
       <p className="muted zl-formula-note">
         口径：总现金=货币资金+流动/非流动金融资产；偿债现金=总现金−应付职工薪酬−max(应付账款−应收账款,0)；清偿后现金=偿债现金−有息负债；
-        偿债市值比=偿债现金÷正股总市值；转债现金覆盖倍数=偿债现金÷可转债剩余规模（财务为最新报告期，市值/规模为实时）
+        偿债市值比=偿债现金÷正股总市值；转债清偿覆盖倍数=清偿后现金÷可转债剩余规模（财务为最新报告期，市值/规模为实时）
       </p>
       <SimpleDataTable
         columns={zlColumns(signalSets)}
