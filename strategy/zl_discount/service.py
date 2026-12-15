@@ -24,12 +24,12 @@ _STATE_KEY = "zl_discount_state"
 
 # 对外行字段白名单（响应瘦身：理论价计算明细/条款中间量不进响应，见 specs/zl-discount.md §9）
 _DISPLAY_FIELDS = (
-    "code", "bondName", "price", "changePercent", "stockCode", "stockName", "stockPrice",
+    "code", "bondName", "price", "priceSrc", "changePercent", "stockCode", "stockName", "stockPrice",
     "stockPriceSrc", "convertPrice", "convertValue", "premiumRate", "theoryPrice",
     "theoryStderr", "discountScore", "sigma", "remainingYears", "remainingDays",
     "maturityDate", "maturityRedeemPrice", "rating", "forceRedeemStatus", "redeemActive",
-    "redeemRecordDate", "buyBanFrom", "sellFrom", "isSt", "buyable", "buyableReason",
-    "inTarget", "heldQty", "invalidReason",
+    "redeemRecordDate", "redeemLastTradeDate", "buyBanFrom", "sellFrom", "isSt", "buyable",
+    "buyableReason", "inTarget", "heldQty", "invalidReason",
 )
 
 
@@ -100,17 +100,15 @@ def rank_all(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 # ---------- 强赎时间线与到期门 ----------
 
 
-def redeem_timeline(record_date: Optional[date], notice_date: Optional[date],
-                    today: date, calendar: List[date],
+def redeem_timeline(anchor: Optional[date], today: date, calendar: List[date],
                     buy_ban_days: int = 10, sell_days: int = 5) -> Dict[str, Optional[str]]:
-    """强赎窗口：登记日−10 自然日禁买 / −5 交易日卖出；缺登记日回退公告日（同点起算）。
+    """退出窗口（用户口径 2026-12-15：锚=最后交易日/停止交易日，非赎回登记日）：
 
-    不变量：buy_ban_from ≤ sell_from（节假日倒挂时禁买点下移）。
+    禁买 = 锚−10 自然日；卖出 = 锚−5 交易日；不变量 buy_ban_from ≤ sell_from。
+    强赎券锚=最后交易日（缺回退登记/公告日），到期券锚=到期日（到期前最后交易日同理）。
     """
-    anchor = record_date or notice_date
     if anchor is None:
-        return {"buyBanFrom": None, "sellFrom": None, "anchorDate": None,
-                "anchorSrc": None}
+        return {"buyBanFrom": None, "sellFrom": None, "anchorDate": None, "anchorSrc": None}
     buy_ban_from = anchor - timedelta(days=buy_ban_days)
     sell_from = _minus_trading_days(anchor, sell_days, calendar)
     if sell_from and buy_ban_from > sell_from:
@@ -119,7 +117,7 @@ def redeem_timeline(record_date: Optional[date], notice_date: Optional[date],
         "buyBanFrom": buy_ban_from.isoformat(),
         "sellFrom": sell_from.isoformat() if sell_from else None,
         "anchorDate": anchor.isoformat(),
-        "anchorSrc": "record_date" if record_date else "notice_fallback",
+        "anchorSrc": "exit_anchor",
     }
 
 
@@ -352,16 +350,16 @@ def build_events(rows: List[Dict[str, Any]], timelines: Dict[str, Dict[str, Opti
         timeline = timelines.get(code, {})
         maturity = _to_date(row.get("maturityDate"))
         candidates: List[Dict[str, Any]] = []
-        if row.get("redeemActive") and timeline.get("sellFrom") and today.isoformat() >= timeline["sellFrom"]:
+        # 临近到期优先标"到期"（到期赎回也归到期），否则强赎窗（用户口径 2026-12-15）
+        if maturity and maturity > today and trading_days_until(maturity, today, calendar) < min_remaining:
+            candidates.append({"type": "maturity_warning", "date": maturity.isoformat(),
+                               "note": f"到期临近：{maturity.isoformat()} 停止交易（到期富余不足 {min_remaining} 交易日，禁买）"})
+        elif row.get("redeemActive") and timeline.get("sellFrom") and today.isoformat() >= timeline["sellFrom"]:
             candidates.append({"type": "redeem_sell", "date": timeline["sellFrom"],
-                               "note": f"强赎卖出窗：登记日{timeline.get('anchorDate')}−5 交易日起加急卖出"})
+                               "note": f"强赎卖出窗：最后交易日{timeline.get('anchorDate')}−5 交易日起加急卖出"})
         elif row.get("redeemActive") and timeline.get("buyBanFrom") and today.isoformat() >= timeline["buyBanFrom"]:
             candidates.append({"type": "redeem_buy_ban", "date": timeline["buyBanFrom"],
-                               "note": f"强赎禁买窗：登记日{timeline.get('anchorDate')}−10 自然日起禁买"})
-        if maturity and maturity > today and not candidates \
-                and trading_days_until(maturity, today, calendar) < min_remaining:
-            candidates.append({"type": "maturity_warning", "date": maturity.isoformat(),
-                               "note": f"到期富余不足 {min_remaining} 交易日，禁买"})
+                               "note": f"强赎禁买窗：最后交易日{timeline.get('anchorDate')}−10 自然日起禁买"})
         for event in candidates:
             events.append({
                 "type": event["type"], "code": code,
@@ -400,8 +398,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
     for row in rows:
         code = str(row.get("code") or "")
         timelines[code] = redeem_timeline(
-            _to_date(row.get("redeemRecordDate")), _to_date(row.get("redeemNoticeDate")),
-            today, cal_dates,
+            _to_date(row.get("exitAnchorDate")), today, cal_dates,
             buy_ban_days=int(cfg.get("buy_ban_days", 10)),
             sell_days=int(cfg.get("sell_days", 5)),
         )
@@ -418,10 +415,25 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
 
     target_set = set(plan["target"])
     out_rows = []
+    min_remaining_days = int(cfg.get("min_remaining_days", 25))
     for row in rows:
         code = str(row.get("code") or "")
         timeline = timelines.get(code, {})
         buyable, reason = buyable_map.get(code, (False, "NO_THEORY"))
+        # 退出事件区分标示（用户口径 2026-12-15）：临近到期→到期（赎回随到期发生也标到期）；
+        # 否则强赎（最后交易日 X）；其余正常
+        maturity = _to_date(row.get("maturityDate"))
+        maturity_near = bool(
+            maturity and maturity > today
+            and trading_days_until(maturity, today, cal_dates) < min_remaining_days
+        )
+        if maturity_near and maturity:
+            exit_status = f"到期（{maturity.isoformat()}）"
+        elif row.get("redeemActive"):
+            last_trade = row.get("redeemLastTradeDate") or timeline.get("anchorDate") or "--"
+            exit_status = f"强赎（最后交易日 {last_trade}）"
+        else:
+            exit_status = "正常"
         out_rows.append({
             **{key: row.get(key) for key in _DISPLAY_FIELDS},
             "rank": rank_map.get(code),
@@ -431,6 +443,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "heldQty": held.get(code, 0),
             "buyBanFrom": timeline.get("buyBanFrom"),
             "sellFrom": timeline.get("sellFrom"),
+            "exitStatus": exit_status,
         })
     out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
 
@@ -477,10 +490,11 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         "nPaths": (payload.get("stats") or {}).get("nPaths"),
         "rRf": (payload.get("stats") or {}).get("rRf"),
         "invalidCounts": (payload.get("stats") or {}).get("invalidCounts", {}),
+        "staleSources": (payload.get("stats") or {}).get("staleSources", []),
         "syncStats": payload.get("syncStats"),
         "sourceNotes": [
             "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
-            "票息=COUPON_IR 恒定年率近似；强赎登记日=集思录最后转股日，缺回退公告日",
+            "票息=COUPON_IR 恒定年率近似；退出窗口锚=最后交易日/停止交易日（2026-12-15 口径）",
             "调仓日=每月最后交易日（QuantHub 月频终版口径）",
         ],
     }

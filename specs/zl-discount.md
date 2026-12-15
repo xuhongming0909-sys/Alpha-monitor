@@ -64,11 +64,13 @@ zl 折价 = 全市场存续可转债实时面板 + Top10 月频调仓信号 + �
 
 ## 7. 强赎与到期事件（监控事件）
 
-- **强赎禁买**：登记日 −10 自然日 起禁买（`buy_ban_from`）
-- **强赎卖出**：登记日 −5 交易日 起加急卖出（`sell_from`，不等调仓窗）
-- 登记日来源：集思录强赎列表 force_redeem 文本"最后转股日"（≈赎回登记日，`_src=jsl_last_convert`）→ 缺则东财赎回公告日回退（`_src=notice_fallback`，买卖窗口同点起算）
-- **到期富余**：剩余交易日 <25 → 监控事件（到期临近），禁买
-- 强赎状态/已退市/到期券从排名池剔除（面板保留展示、可买否=否+原因）
+**退出口径（2026-12-15 用户裁定，覆盖旧"赎回登记日"锚）**：卖出截止=转债停止交易日（最后交易日）。
+- **禁买**：最后交易日 −10 自然日 起禁买（`buy_banFrom`）
+- **卖出**：最后交易日 −5 交易日 起加急卖出（`sellFrom`，不等调仓窗）
+- 锚点来源：强赎券=集思录最后交易日（`_src=jsl_delist_dt`，缺回退最后转股日/公告日）；到期券=到期日（到期前最后交易日同理，`_src=maturity_date`）
+- **状态三态区分**（面板"强赎/到期"列）：`强赎（最后交易日 XX）` / `到期（XX）`（剩余交易日<25）/ `正常`
+- **到期富余**：剩余交易日 <25 → 监控事件（到期临近，停止交易日提示），禁买
+- 强赎进行中/临近到期券从排名池剔除（面板保留展示、可买否=否+原因）
 
 ## 8. 可买否（buyable）判定
 
@@ -87,16 +89,17 @@ zl 折价 = 全市场存续可转债实时面板 + Top10 月频调仓信号 + �
 }
 ```
 
-- `rows[]`（全市场存续转债，score 降序；响应行只留展示字段，理论价计算明细不外传）：`code/bondName/price/changePercent/stockCode/stockName/stockPrice/stockPriceSrc/convertPrice/convertValue/premiumRate/theoryPrice/theoryStderr/discountScore/rank/sigma/remainingYears/remainingDays/maturityDate/maturityRedeemPrice/rating/forceRedeemStatus/redeemActive/redeemRecordDate/buyBanFrom/sellFrom/isSt/buyable/buyableReason/inTarget/heldQty/invalidReason`
+- `rows[]`（全市场存续转债，score 降序；响应行只留展示字段，理论价计算明细不外传）：`code/bondName/price/priceSrc/changePercent/stockCode/stockName/stockPrice/stockPriceSrc/convertPrice/convertValue/premiumRate/theoryPrice/theoryStderr/discountScore/rank/sigma/remainingYears/remainingDays/maturityDate/maturityRedeemPrice/rating/forceRedeemStatus/redeemActive/redeemRecordDate/redeemLastTradeDate/buyBanFrom/sellFrom/isSt/buyable/buyableReason/inTarget/heldQty/invalidReason`，另有策略层附加 `exitStatus`（强赎（最后交易日 X）/到期（X）/正常）
 - `signals`：`{ isRebalanceDay, nextRebalanceDate, freq, target: [{symbol,bondName,price,qty,budgetYuan,score}], buy: [...], sell: [...], skipped: [], budgetEachYuan, deployCashYuan, reserveCashYuan }`
 - `events[]`：`{ type: redeem_buy_ban|redeem_sell|maturity_warning, code, bondName, date, note }`
 - `meta`：`{ model: "zl_mc_paper", nPaths, rRf, sourceNotes: [], gapNotes: [] }`
 
 ## 10. 展示规则（React，顶层 Tab「zl 折价」）
 
-- 页面上半：策略信号区块——本次调仓建议（Top10 目标表：代码/名称/现价/评分/建议张数）+ 调入/调出列表 + 监控事件列表
-- 页面下半：全市场面板（简洁模块表格，照理论折价页形态）：转债/代码/转债价/正股/正股价/转股价/理论价/折价率/排名/强赎状态/到期日/可买否
-- 空值显示 `--`；标题自带数据时间与模型标注
+- 分区（自上而下）：①月频调仓信号条（调仓日/下次调仓/调入/调出/现金/数据时间）②目标持仓 Top10 表（代码/转债/现价/评分/建议张数/格预算）③风险事件（强赎卖出=红/强赎禁买=黄/到期临近=黄，含停止交易日）④全市场面板
+- 全市场列序（投资者视角）：排名/转债/代码/转债价/理论价/折价率/正股/正股价/转股价/强赎·到期（三态着色：强赎红、到期黄、正常灰）/可买否/到期日；折价率评分降序默认排
+- 风格沿用理论折价页（SimpleDataTable 终端面板/同一配色字号），紧凑密度；价格两位小数、评分带符号两位百分数、空值 `--`
+- 标题自带数据时间与模型标注；接口异常显示错误面板（不静默"暂无数据"）
 
 ## 11. 推送规则
 

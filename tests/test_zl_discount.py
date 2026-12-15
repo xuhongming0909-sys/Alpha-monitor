@@ -41,26 +41,26 @@ class TestDiscountScoreAndRank(unittest.TestCase):
 
 
 class TestRedeemTimeline(unittest.TestCase):
-    def test_record_date_minus_10_calendar_and_minus_5_trading(self):
+    def test_exit_anchor_minus_10_calendar_and_minus_5_trading(self):
         from strategy.zl_discount.service import redeem_timeline
-        # QuantHub 实锤例：登记日 2024-06-06 → 禁买 05-27、卖出 05-30
+        # 锚=最后交易日（退出口径 2026-12-15）：锚 2024-06-06 → 禁买 05-27、卖出 05-30
         calendar = _weekday_calendar(date(2024, 5, 20), date(2024, 6, 10))
-        tl = redeem_timeline(date(2024, 6, 6), None, date(2024, 6, 1), calendar)
+        tl = redeem_timeline(date(2024, 6, 6), date(2024, 6, 1), calendar)
         self.assertEqual(tl["buyBanFrom"], "2024-05-27")
         self.assertEqual(tl["sellFrom"], "2024-05-30")
-        self.assertEqual(tl["anchorSrc"], "record_date")
+        self.assertEqual(tl["anchorSrc"], "exit_anchor")
 
-    def test_notice_fallback_when_record_missing(self):
+    def test_maturity_anchor_gives_same_windows(self):
         from strategy.zl_discount.service import redeem_timeline
         calendar = _weekday_calendar(date(2024, 5, 20), date(2024, 6, 10))
-        tl = redeem_timeline(None, date(2024, 6, 6), date(2024, 6, 1), calendar)
-        self.assertEqual(tl["anchorSrc"], "notice_fallback")
-        self.assertEqual(tl["buyBanFrom"], "2024-05-27")
+        tl = redeem_timeline(date(2024, 6, 6), date(2024, 6, 1), calendar)
+        self.assertEqual(tl["anchorDate"], "2024-06-06")
 
-    def test_no_dates_gives_empty_timeline(self):
+    def test_no_anchor_gives_empty_timeline(self):
         from strategy.zl_discount.service import redeem_timeline
-        tl = redeem_timeline(None, None, date(2024, 6, 1), [])
+        tl = redeem_timeline(None, date(2024, 6, 1), [])
         self.assertIsNone(tl["buyBanFrom"])
+        self.assertIsNone(tl["sellFrom"])
 
 
 class TestCalendarRules(unittest.TestCase):

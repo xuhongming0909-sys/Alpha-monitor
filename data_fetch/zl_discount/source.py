@@ -57,7 +57,7 @@ def _to_code6(value: Any) -> Optional[str]:
 
 
 def fetch_cov_spot_map() -> Dict[str, Dict[str, Any]]:
-    """新浪转债实时：bondName/price/changePercent/turnoverAmountYi/tickTime。"""
+    """新浪转债实时：bondName/price/changePercent/turnoverAmountYi/settlement(昨收)/tickTime。"""
     try:
         df = ak.bond_zh_hs_cov_spot()
     except Exception:
@@ -73,6 +73,7 @@ def fetch_cov_spot_map() -> Dict[str, Dict[str, Any]]:
         out[code] = {
             "bondName": str(record.get("name") or "").strip() or None,
             "price": _to_float(record.get("trade")),
+            "settlement": _to_float(record.get("settlement")),
             "changePercent": _to_float(record.get("changepercent")),
             "turnoverAmountYi": (amount / 1e8) if amount is not None else None,
             "tickTime": str(record.get("ticktime") or "").strip() or None,
@@ -173,10 +174,7 @@ def fetch_cov_basic_map() -> Dict[str, Dict[str, Any]]:
 
 
 def fetch_stock_quote_map(stock_codes: List[str]) -> Dict[str, float]:
-    """东财实时正股价兜底（push2 ulist 批量）：bond_zh_cov 偶发缺价时补 stockPrice。
-
-    返回 {stockCode6: price}；抓取失败返回空 dict 由上层显式留空。
-    """
+    """东财实时正股价主源（push2 ulist 批量）：返回 {stockCode6: price}，失败留空由下层兜底。"""
     codes = sorted(set(c for c in stock_codes if c))
     out: Dict[str, float] = {}
     for start in range(0, len(codes), 60):
@@ -185,13 +183,44 @@ def fetch_stock_quote_map(stock_codes: List[str]) -> Dict[str, float]:
             f"{'1' if code.startswith(('6', '9')) else '0'}.{code}" for code in batch
         )
         params = {"secids": secids, "fields": "f2,f12", "fltt": "2"}
+        for _ in range(2):
+            try:
+                payload = requests.get(EASTMONEY_QUOTE_URL, params=params, timeout=REQUEST_TIMEOUT).json()
+            except Exception:
+                continue
+            diff = (payload.get("data") or {}).get("diff") or []
+            for item in diff:
+                code = _to_code6(item.get("f12"))
+                price = _to_float(item.get("f2"))
+                if code and price and price > 0:
+                    out[code] = price
+            break
+    return out
+
+
+def fetch_stock_quote_map_tencent(stock_codes: List[str]) -> Dict[str, float]:
+    """腾讯行情正股价兜底（qt.gtimg.cn 批量）：push2 空/断连时补缺。"""
+    codes = sorted(set(c for c in stock_codes if c))
+    out: Dict[str, float] = {}
+    for start in range(0, len(codes), 60):
+        batch = codes[start:start + 60]
+        symbols = ",".join(
+            f"{'sh' if code.startswith(('6', '9')) else 'sz'}{code}" for code in batch
+        )
         try:
-            payload = requests.get(EASTMONEY_QUOTE_URL, params=params, timeout=REQUEST_TIMEOUT).json()
+            resp = requests.get(f"https://qt.gtimg.cn/q={symbols}", timeout=REQUEST_TIMEOUT)
+            resp.raise_for_status()
+            text = resp.content.decode("gbk", errors="replace")
         except Exception:
             continue
-        for item in (payload.get("data") or {}).get("diff") or []:
-            code = _to_code6(item.get("f12"))
-            price = _to_float(item.get("f2"))
+        for line in text.splitlines():
+            if "=" not in line or "~" not in line:
+                continue
+            fields = line.split("~")
+            if len(fields) < 4:
+                continue
+            code = _to_code6(fields[2])
+            price = _to_float(fields[3])
             if code and price and price > 0:
                 out[code] = price
     return out

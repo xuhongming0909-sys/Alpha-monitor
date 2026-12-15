@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from shared.config.script_config import get_config
+from shared.runtime.state_registry import create_state_registry
 
 from data_fetch.zl_discount import metrics, source
+
+_QUOTE_CACHE_TTL_S = 3600  # bond_zh_cov 是分页抓取，1 小时复用（价格由新浪/东财 push2 实时补）
 
 
 def _plugin_config() -> Dict[str, Any]:
@@ -26,7 +29,8 @@ def _merge_row(code: str, spot: Dict[str, Any], quote: Dict[str, Any], basic: Di
                redeem: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """合并多源为单券内部行；退市/到期券返回 None（面板只保留存续）。"""
     today = date.today()
-    maturity = metrics._to_date(basic.get("maturityDate")) or metrics._to_date(redeem.get("maturityDate"))
+    # 到期日以集思录 maturity_dt（债券真到期日）优先：东财 EXPIRE_DATE 对强赎券会漂移成赎回摘牌日
+    maturity = metrics._to_date(redeem.get("maturityDate")) or metrics._to_date(basic.get("maturityDate"))
     delist = metrics._to_date(basic.get("delistDate"))
     cease = metrics._to_date(basic.get("ceaseDate"))
     redeem_last_trade = metrics._to_date(redeem.get("lastTradeDate"))
@@ -37,15 +41,24 @@ def _merge_row(code: str, spot: Dict[str, Any], quote: Dict[str, Any], basic: Di
     # 强赎已过最后交易日 = 已摘牌（集思录强赎列表含历史行，需挡回）
     if redeem.get("redeemFlag") == "Y" and redeem_last_trade and redeem_last_trade < today:
         return None
-    price = spot.get("price")
-    if price is None or price <= 0:
-        return None
 
     bond_name = spot.get("bondName") or quote.get("stockName")
     stock_name = quote.get("stockName") or basic.get("stockName")
     stock_code = quote.get("stockCode") or basic.get("stockCode")
     convert_price = quote.get("convertPrice") or redeem.get("convertPrice") or basic.get("transferPrice")
     stock_price = quote.get("stockPrice")
+
+    # 转债价三级：新浪最新价 → 昨收（盘前/停牌）→ 东财债现价；priceSrc 透明标注
+    price = spot.get("price")
+    price_src = "sina_trade"
+    if price is None or price <= 0:
+        price = spot.get("settlement")
+        price_src = "sina_settlement"
+    if price is None or price <= 0:
+        price = quote.get("price")
+        price_src = "bond_zh_cov"
+    if price is None or price <= 0:
+        return None
 
     clause = basic.get("redeemClause")
     call_terms = metrics.parse_call_terms(
@@ -73,11 +86,22 @@ def _merge_row(code: str, spot: Dict[str, Any], quote: Dict[str, Any], basic: Di
     else:
         redeem_src = None
 
+    # 退出锚点=最后交易日/停止交易日（用户口径 2026-12-15）：强赎=集思录最后交易日，
+    # 缺则登记/公告回退；非强赎（正常/到期）=到期日（到期前最后交易日同理）。
+    if redeem_active:
+        exit_anchor = last_trade or record_date or notice_date
+        exit_src = ("jsl_delist_dt" if last_trade else "jsl_last_convert" if record_date
+                    else "notice_fallback" if notice_date else None)
+    else:
+        exit_anchor = maturity.isoformat() if maturity else None
+        exit_src = "maturity_date" if maturity else None
+
     remaining_days = (maturity - today).days if maturity else None
     return {
         "code": code,
         "bondName": bond_name,
         "price": price,
+        "priceSrc": price_src,
         "changePercent": spot.get("changePercent"),
         "turnoverAmountYi": spot.get("turnoverAmountYi"),
         "stockCode": stock_code,
@@ -106,6 +130,8 @@ def _merge_row(code: str, spot: Dict[str, Any], quote: Dict[str, Any], basic: Di
         "redeemRecordSrc": redeem_src,
         "redeemNoticeDate": notice_date,
         "redeemLastTradeDate": last_trade,
+        "exitAnchorDate": exit_anchor,
+        "exitAnchorSrc": exit_src,
         "forceRedeemStatus": _redeem_status_label(redeem, redeem_active),
     }
 
@@ -122,8 +148,36 @@ def _redeem_status_label(redeem: Dict[str, Any], active: bool) -> str:
     return "未触发"
 
 
+def _retry_fetch(name: str, fetch_fn, cache: Dict[str, Any], ttl_s: int = 0,
+                 min_size: int = 1) -> Tuple[Dict[str, Any], bool]:
+    """单源抓取自愈：失败/空/残包（<min_size 条）回退缓存（返回 stale 标记），成功即刷新缓存。"""
+    stamp_key = f"{name}_ts"
+    cached = cache.get(name) or {}
+    if ttl_s > 0 and cached and cache.get(stamp_key):
+        try:
+            fetched_at = datetime.fromisoformat(str(cache[stamp_key]))
+            if (datetime.now() - fetched_at).total_seconds() < ttl_s:
+                return dict(cached), False
+        except ValueError:
+            pass
+    data: Dict[str, Any] = {}
+    for _ in range(2):
+        try:
+            data = fetch_fn() or {}
+        except Exception:
+            data = {}
+        if len(data) >= min_size:
+            break
+        data = {}
+    if data:
+        cache[name] = data
+        cache[stamp_key] = datetime.now().isoformat()
+        return data, False
+    return dict(cached), bool(cached)
+
+
 def fetch_zl_discount_snapshot() -> Dict[str, Any]:
-    """抓取全市场存续转债 + MC 理论价，产出 zl_discount 快照 payload。"""
+    """抓取全市场存续转债 + MC 理论价，产出 zl_discount 快照 payload（含抓取自愈）。"""
     cfg = _plugin_config()
     n_paths = int(cfg.get("n_paths", 500))
     r_rf = float(cfg.get("r_rf", 0.025))
@@ -131,32 +185,48 @@ def fetch_zl_discount_snapshot() -> Dict[str, Any]:
     vol_min_obs = int(cfg.get("vol_min_obs", 120))
     min_remaining_days = int(cfg.get("min_remaining_days", 25))
 
-    spot = source.fetch_cov_spot_map()
-    quote = source.fetch_cov_quote_map()
-    basic = source.fetch_cov_basic_map()
-    redeem = source.fetch_redeem_events()
-    if not spot:
-        return {"success": False, "error": "新浪转债行情抓取失败", "data": []}
+    registry = create_state_registry()
+    cache = registry["read"]("zl_discount_source_cache", "zl_discount_source_cache.json", {})
+    stale_sources: List[str] = []
+    spot, stale = _retry_fetch("spot", source.fetch_cov_spot_map, cache, min_size=100)
+    if stale:
+        stale_sources.append("sina_cov_spot(缓存回退)")
+    quote, stale = _retry_fetch("quote", source.fetch_cov_quote_map, cache, ttl_s=_QUOTE_CACHE_TTL_S, min_size=100)
+    if stale:
+        stale_sources.append("eastmoney_bond_zh_cov(缓存回退)")
+    basic, stale = _retry_fetch("basic", source.fetch_cov_basic_map, cache, min_size=100)
+    if stale:
+        stale_sources.append("eastmoney_cb_list(缓存回退)")
+    redeem, stale = _retry_fetch("redeem", source.fetch_redeem_events, cache, min_size=50)
+    if stale:
+        stale_sources.append("jsl_redeem(缓存回退)")
+    registry["write"]("zl_discount_source_cache", "zl_discount_source_cache.json", cache)
+    if not spot and not quote:
+        return {"success": False, "error": "转债行情抓取失败（新浪/东财均空且无缓存）", "data": []}
 
     rows: List[Dict[str, Any]] = []
-    for code in sorted(spot.keys()):
+    for code in sorted(set(spot) | set(quote)):
         merged = _merge_row(code, spot.get(code, {}), quote.get(code, {}),
                             basic.get(code, {}), redeem.get(code, {}))
         if merged:
             rows.append(merged)
 
     stock_codes = [row["stockCode"] for row in rows if row.get("stockCode")]
-    # 兜底补价：bond_zh_cov 偶发整体缺价（上游反爬/超时）→ 东财 push2 批量补，缺的仍显式留空
-    missing_stock = [row["stockCode"] for row in rows if not row.get("stockPrice") and row.get("stockCode")]
-    fallback_prices: Dict[str, float] = {}
-    if missing_stock:
-        fallback_prices = source.fetch_stock_quote_map(missing_stock)
+    # 正股价三级：东财 push2（主）→ 腾讯 qt（补缺）→ bond_zh_cov（再补缺），全缺显式留空
+    live_prices = source.fetch_stock_quote_map(stock_codes)
+    price_src = {code: "eastmoney_push2" for code in live_prices}
+    if len(live_prices) < len(stock_codes) * 0.5:
+        for code, price in source.fetch_stock_quote_map_tencent(
+                [c for c in stock_codes if c not in live_prices]).items():
+            live_prices.setdefault(code, price)
+            price_src.setdefault(code, "tencent")
     for row in rows:
-        if not row.get("stockPrice") and row.get("stockCode"):
-            price = fallback_prices.get(row["stockCode"])
-            if price:
-                row["stockPrice"] = price
-                row["stockPriceSrc"] = "eastmoney_push2"
+        code6 = row.get("stockCode") or ""
+        if code6 in live_prices:
+            row["stockPrice"] = live_prices[code6]
+            row["stockPriceSrc"] = price_src.get(code6)
+        elif row.get("stockPrice"):
+            row["stockPriceSrc"] = "bond_zh_cov"
         # 转股价值/溢价率缺失时按公开公式派生（转股价值=100/转股价×正股现价），不造价
         conv = row.get("convertPrice")
         stock_price = row.get("stockPrice")
@@ -210,5 +280,6 @@ def fetch_zl_discount_snapshot() -> Dict[str, Any]:
         "tradeDate": asof.isoformat(),
         "tradeCalendar": source.load_trade_calendar(),
         "syncStats": sync_stats,
-        "stats": {"rows": len(rows), "invalidCounts": invalid_counts, "nPaths": n_paths, "rRf": r_rf},
+        "stats": {"rows": len(rows), "invalidCounts": invalid_counts, "nPaths": n_paths, "rRf": r_rf,
+                  "staleSources": stale_sources},
     }
