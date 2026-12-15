@@ -71,9 +71,12 @@ function createLofIopvPushService(options = {}) {
     const now = new Date();
     const parts = getShanghaiParts(now);
     const hhmm = String(parts.hour).padStart(2, "0") + String(parts.minute).padStart(2, "0");
-    const pushMinutes = parsePushMinutes(cfg.times || []);
+    // parsePushMinutes 按单个时间文本解析（返回分钟数），逐项解析配置时间列表
+    const pushMinutes = (Array.isArray(cfg.times) ? cfg.times : [])
+      .map((timeText) => parsePushMinutes(timeText))
+      .filter((value) => Number.isFinite(value));
 
-    if (!pushMinutes.includes(Number(hhmm))) return;
+    if (!pushMinutes.includes(Number(parts.hour) * 60 + parts.minute)) return;
 
     const sentTimes = runtimeStore.getSentTimes ? runtimeStore.getSentTimes(parts.dateStr) : [];
     if (sentTimes.includes(hhmm)) return;

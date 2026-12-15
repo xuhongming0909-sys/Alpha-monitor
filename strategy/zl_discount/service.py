@@ -22,6 +22,16 @@ from shared.runtime.state_registry import create_state_registry
 
 _STATE_KEY = "zl_discount_state"
 
+# 对外行字段白名单（响应瘦身：理论价计算明细/条款中间量不进响应，见 specs/zl-discount.md §9）
+_DISPLAY_FIELDS = (
+    "code", "bondName", "price", "changePercent", "stockCode", "stockName", "stockPrice",
+    "stockPriceSrc", "convertPrice", "convertValue", "premiumRate", "theoryPrice",
+    "theoryStderr", "discountScore", "sigma", "remainingYears", "remainingDays",
+    "maturityDate", "maturityRedeemPrice", "rating", "forceRedeemStatus", "redeemActive",
+    "redeemRecordDate", "buyBanFrom", "sellFrom", "isSt", "buyable", "buyableReason",
+    "inTarget", "heldQty", "invalidReason",
+)
+
 
 # ---------- 配置与状态 ----------
 
@@ -413,7 +423,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         timeline = timelines.get(code, {})
         buyable, reason = buyable_map.get(code, (False, "NO_THEORY"))
         out_rows.append({
-            **row,
+            **{key: row.get(key) for key in _DISPLAY_FIELDS},
             "rank": rank_map.get(code),
             "buyable": bool(buyable),
             "buyableReason": reason,

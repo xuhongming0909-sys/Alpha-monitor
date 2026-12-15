@@ -83,9 +83,11 @@ async function fetchJson(url) {
   try {
     payload = text ? JSON.parse(text) : null;
   } catch {
-    payload = { raw: text };
+    // 解析失败不再静默降级为空对象：显式报错，避免页面伪装成"暂无数据"
+    throw new Error(`响应解析失败（数据包可能被截断）: ${url}`);
   }
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (payload === null) throw new Error(`响应为空: ${url}`);
   return payload;
 }
 
@@ -688,6 +690,7 @@ function App() {
                 meta={zlDiscountData.meta || {}}
                 updateTime={state.updatedAt}
                 searchQuery={searchQuery}
+                loadError={resources?.zlDiscount?.error || ''}
               />
             )}
             {activeTab === 'monitor' && <MonitorPage rows={monitorRows} searchQuery={searchQuery} onRefresh={state.reload} />}

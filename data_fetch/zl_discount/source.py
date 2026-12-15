@@ -24,6 +24,7 @@ from data_fetch.zl_discount import metrics
 
 REQUEST_TIMEOUT = 20
 EASTMONEY_DATA_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+EASTMONEY_QUOTE_URL = "https://push2.eastmoney.com/api/qt/ulist.np/get"
 JSL_REDEEM_URL = "https://www.jisilu.cn/data/cbnew/redeem_list/"
 MAX_HISTORY_SYNC_WORKERS = 8
 HISTORY_LOOKBACK_DAYS = 620
@@ -168,6 +169,31 @@ def fetch_cov_basic_map() -> Dict[str, Dict[str, Any]]:
         if pages and page >= pages:
             break
         page += 1
+    return out
+
+
+def fetch_stock_quote_map(stock_codes: List[str]) -> Dict[str, float]:
+    """东财实时正股价兜底（push2 ulist 批量）：bond_zh_cov 偶发缺价时补 stockPrice。
+
+    返回 {stockCode6: price}；抓取失败返回空 dict 由上层显式留空。
+    """
+    codes = sorted(set(c for c in stock_codes if c))
+    out: Dict[str, float] = {}
+    for start in range(0, len(codes), 60):
+        batch = codes[start:start + 60]
+        secids = ",".join(
+            f"{'1' if code.startswith(('6', '9')) else '0'}.{code}" for code in batch
+        )
+        params = {"secids": secids, "fields": "f2,f12", "fltt": "2"}
+        try:
+            payload = requests.get(EASTMONEY_QUOTE_URL, params=params, timeout=REQUEST_TIMEOUT).json()
+        except Exception:
+            continue
+        for item in (payload.get("data") or {}).get("diff") or []:
+            code = _to_code6(item.get("f12"))
+            price = _to_float(item.get("f2"))
+            if code and price and price > 0:
+                out[code] = price
     return out
 
 

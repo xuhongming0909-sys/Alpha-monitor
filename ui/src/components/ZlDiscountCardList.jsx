@@ -129,8 +129,17 @@ function SignalsPanel({ signals, events, meta, updateTime }) {
   );
 }
 
-export default function ZlDiscountCardList({ rows = [], signals = {}, events = [], meta = {}, updateTime = '', searchQuery = '' }) {
+export default function ZlDiscountCardList({ rows = [], signals = {}, events = [], meta = {}, updateTime = '', searchQuery = '', loadError = '' }) {
   const visibleRows = rows.filter((row) => rowMatchesQuery(row, searchQuery, SEARCH_FIELDS));
+  if (loadError) {
+    return (
+      <section className="terminal-panel loading-panel">
+        <p className="eyebrow">ZL DISCOUNT</p>
+        <h2>数据加载失败</h2>
+        <p className="error-strip">zl 折价接口异常：{loadError}。可能是大包传输中断或抓取失败，请点击右上角「刷新」重试；持续失败请查看服务日志。</p>
+      </section>
+    );
+  }
   return (
     <div>
       <SignalsPanel signals={signals} events={events} meta={meta} updateTime={updateTime} />
@@ -140,6 +149,7 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, events = [
         columns={marketColumns()}
         rows={visibleRows}
         count={`${visibleRows.length} 只`}
+        emptyText="暂无数据（评分数据未就绪或抓取失败，请点刷新重试）"
       />
     </div>
   );

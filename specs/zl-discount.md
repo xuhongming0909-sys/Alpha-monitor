@@ -87,7 +87,7 @@ zl 折价 = 全市场存续可转债实时面板 + Top10 月频调仓信号 + �
 }
 ```
 
-- `rows[]`（全市场存续转债，score 降序）：`code/bondName/price/changePercent/stockCode/stockName/stockPrice/convertPrice/convertValue/premiumRate/theoryPrice/theoryStderr/discountScore/rank/sigma/remainingYears/remainingDays/maturityDate/maturityRedeemPrice/rating/forceRedeemStatus/redeemRecordDate/buyBanFrom/sellFrom/avgTurnoverWan/isSt/buyable/buyableReason/inTarget`
+- `rows[]`（全市场存续转债，score 降序；响应行只留展示字段，理论价计算明细不外传）：`code/bondName/price/changePercent/stockCode/stockName/stockPrice/stockPriceSrc/convertPrice/convertValue/premiumRate/theoryPrice/theoryStderr/discountScore/rank/sigma/remainingYears/remainingDays/maturityDate/maturityRedeemPrice/rating/forceRedeemStatus/redeemActive/redeemRecordDate/buyBanFrom/sellFrom/isSt/buyable/buyableReason/inTarget/heldQty/invalidReason`
 - `signals`：`{ isRebalanceDay, nextRebalanceDate, freq, target: [{symbol,bondName,price,qty,budgetYuan,score}], buy: [...], sell: [...], skipped: [], budgetEachYuan, deployCashYuan, reserveCashYuan }`
 - `events[]`：`{ type: redeem_buy_ban|redeem_sell|maturity_warning, code, bondName, date, note }`
 - `meta`：`{ model: "zl_mc_paper", nPaths, rRf, sourceNotes: [], gapNotes: [] }`

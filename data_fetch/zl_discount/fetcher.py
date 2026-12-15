@@ -146,6 +146,24 @@ def fetch_zl_discount_snapshot() -> Dict[str, Any]:
             rows.append(merged)
 
     stock_codes = [row["stockCode"] for row in rows if row.get("stockCode")]
+    # 兜底补价：bond_zh_cov 偶发整体缺价（上游反爬/超时）→ 东财 push2 批量补，缺的仍显式留空
+    missing_stock = [row["stockCode"] for row in rows if not row.get("stockPrice") and row.get("stockCode")]
+    fallback_prices: Dict[str, float] = {}
+    if missing_stock:
+        fallback_prices = source.fetch_stock_quote_map(missing_stock)
+    for row in rows:
+        if not row.get("stockPrice") and row.get("stockCode"):
+            price = fallback_prices.get(row["stockCode"])
+            if price:
+                row["stockPrice"] = price
+                row["stockPriceSrc"] = "eastmoney_push2"
+        # 转股价值/溢价率缺失时按公开公式派生（转股价值=100/转股价×正股现价），不造价
+        conv = row.get("convertPrice")
+        stock_price = row.get("stockPrice")
+        if row.get("convertValue") is None and conv and stock_price:
+            row["convertValue"] = round(100.0 / conv * stock_price, 4)
+        if row.get("premiumRate") is None and row.get("convertValue") and row.get("price"):
+            row["premiumRate"] = round((row["price"] / row["convertValue"] - 1.0) * 100.0, 4)
     sync_stats = source.sync_missing_stock_history(stock_codes, min_rows=vol_min_obs + 10)
     sigma_map = source.load_sigma_map(stock_codes, lookback=vol_window, min_obs=vol_min_obs)
 
