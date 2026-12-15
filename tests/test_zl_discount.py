@@ -276,5 +276,21 @@ class TestMetrics(unittest.TestCase):
         self.assertEqual(r["invalid_reason"], "VOL_SAMPLE")
 
 
+class TestFetchLock(unittest.TestCase):
+    def test_second_acquire_rejected_while_first_held(self):
+        from data_fetch.zl_discount import fetcher
+        if fetcher.fcntl is None:
+            self.skipTest("fcntl unavailable (Windows)")
+        first = fetcher._acquire_fetch_lock()
+        self.assertIsNotNone(first)
+        try:
+            self.assertIsNone(fetcher._acquire_fetch_lock())
+        finally:
+            fetcher._release_fetch_lock(first)
+        again = fetcher._acquire_fetch_lock()
+        self.assertIsNotNone(again)
+        fetcher._release_fetch_lock(again)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

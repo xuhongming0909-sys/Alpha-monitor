@@ -13,6 +13,37 @@ from shared.config.script_config import get_config
 from shared.runtime.state_registry import create_state_registry
 
 from data_fetch.zl_discount import metrics, source
+from shared.paths.script_paths import runtime_file_path
+
+try:  # Windows 本地开发无 fcntl，仅 Linux 服务器启用跨进程锁
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
+
+_FETCH_LOCK_FILE = "zl_discount_fetch.lock"
+
+
+def _acquire_fetch_lock() -> Optional[Any]:
+    """跨进程互斥：同一时刻只允许一个 zl 抓取（行情抓取 + MC 定价）进程。
+    重启/多实例/超时孤儿进程叠加会把 3.6G 小机器内存打爆（2026-12-15 事故），故加文件锁。"""
+    if fcntl is None:
+        return True
+    handle = open(runtime_file_path(_FETCH_LOCK_FILE), "a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def _release_fetch_lock(handle: Any) -> None:
+    if fcntl is None or handle is True:
+        return
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    finally:
+        handle.close()
 
 _QUOTE_CACHE_TTL_S = 3600  # bond_zh_cov 是分页抓取，1 小时复用（价格由新浪/东财 push2 实时补）
 
@@ -177,6 +208,17 @@ def _retry_fetch(name: str, fetch_fn, cache: Dict[str, Any], ttl_s: int = 0,
 
 
 def fetch_zl_discount_snapshot() -> Dict[str, Any]:
+    """带跨进程文件锁的入口：已有实例在跑时立即返回失败，由调用方回退缓存。"""
+    lock = _acquire_fetch_lock()
+    if lock is None:
+        return {"success": False, "error": "zl 抓取已有实例在运行（文件锁），本次跳过", "data": []}
+    try:
+        return _fetch_zl_discount_snapshot_locked()
+    finally:
+        _release_fetch_lock(lock)
+
+
+def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
     """抓取全市场存续转债 + MC 理论价，产出 zl_discount 快照 payload（含抓取自愈）。"""
     cfg = _plugin_config()
     n_paths = int(cfg.get("n_paths", 500))

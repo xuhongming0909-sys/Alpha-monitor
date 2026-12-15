@@ -14,7 +14,15 @@ ExecStart=/usr/bin/env bash "__PROJECT_ROOT__/tools/deploy/start_linux.sh"
 Restart=always
 RestartSec=5
 KillSignal=SIGINT
-TimeoutStopSec=30
+KillMode=control-group
+SendSIGKILL=yes
+TimeoutStopSec=20
+# 停止后清掉残留 python 抓取子进程（exec 超时只杀 sh，python 会变孤儿继续吃内存）
+ExecStopPost=-/usr/bin/pkill -f data_dispatch.py
+# 资源防爆（2026-12-15 事故：unit 内存峰值 3.2G + swap 1.0G，3.6G 小机器被打到 SSH 无响应）
+MemoryMax=2G
+CPUQuota=80%
+TasksMax=200
 
 [Install]
 WantedBy=multi-user.target
