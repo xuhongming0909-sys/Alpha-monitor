@@ -847,6 +847,21 @@ h2 {
   color: var(--terminal-yellow);
 }
 
+/* 现金保障综合分位：前 30% 红（越小越好）、后 30% 绿 */
+.pct-top {
+  color: #e2554d;
+}
+
+.pct-bottom {
+  color: var(--terminal-green, #37b67a);
+}
+
+.zl-footnote {
+  font-size: 11px;
+  line-height: 1.7;
+  margin: 8px 2px 0;
+}
+
 .risk-text {
   color: #e2554d;
 }

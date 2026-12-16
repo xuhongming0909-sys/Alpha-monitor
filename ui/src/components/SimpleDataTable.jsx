@@ -58,20 +58,13 @@ export default function SimpleDataTable({
   emptyText = '暂无数据',
   tableClassName = '',
   isPinned,
+  bare = false,
 }) {
   const { sortConfig, handleSort, sorted } = useSort();
   const sortedRows = sorted(rows, columns, isPinned);
 
-  return (
-    <section className="terminal-panel main-table-panel">
-      <div className="panel-head compact-head">
-        <div>
-          <p className="eyebrow">{eyebrow}</p>
-          <h2>{title}</h2>
-        </div>
-        {count !== undefined ? <span className="panel-count">{count}</span> : null}
-      </div>
-      <div className="dense-table-wrap table-scroll">
+  const tableBody = (
+    <div className="dense-table-wrap table-scroll">
         <table className={`dense-table wide-table ${tableClassName}`.trim()}>
           <thead>
             <tr>
@@ -105,7 +98,19 @@ export default function SimpleDataTable({
             )}
           </tbody>
         </table>
+    </div>
+  );
+  if (bare) return tableBody;
+  return (
+    <section className="terminal-panel main-table-panel">
+      <div className="panel-head compact-head">
+        <div>
+          <p className="eyebrow">{eyebrow}</p>
+          <h2>{title}</h2>
+        </div>
+        {count !== undefined ? <span className="panel-count">{count}</span> : null}
       </div>
+      {tableBody}
     </section>
   );
 }

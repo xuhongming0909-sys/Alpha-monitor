@@ -126,12 +126,14 @@ function zlColumns(signalSets) {
     { key: 'cbCashCoverage', label: '转债现金覆盖倍数', numeric: true,
       title: '偿债现金 ÷ 可转债剩余规模（每 1 元转债面值对应多少可动用现金），以百分数展示',
       render: (row) => excludedText(row) || ratioPctText(row.cbCashCoverage) },
-    { key: 'combinedRank', label: '现金保障综合排名', numeric: true,
-      title: '清偿市值比名次 + 转债现金覆盖倍数名次（两项都是越大越好，名次相加，越小越靠前）',
+    { key: 'combinedPercentile', label: '现金保障综合分位', numeric: true,
+      title: '(清偿市值比名次+转债现金覆盖倍数名次)/2/当日正常上市可转债总数×100%，越小越靠前；前 30% 红色、后 30% 绿色',
       render: (row) => {
         if (row.indicatorExcluded) return excludedText(row);
-        if (row.combinedRank === null || row.combinedRank === undefined) return '--';
-        return `${row.combinedRank}（${row.netCashRank}+${row.cbCoverageRank}）`;
+        const value = toNumber(row.combinedPercentile);
+        if (value === null) return '--';
+        const cls = value <= 30 ? 'pct-top' : value >= 70 ? 'pct-bottom' : '';
+        return <span className={cls}>{value.toFixed(1)}%</span>;
       } },
     { key: 'signal', label: '信号', render: (row) => renderSignal(row) },
     { key: 'exitStatus', label: '退出状态', render: renderExit },
@@ -157,6 +159,7 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, events = [
   }
 
   return (
+    <>
     <section className="terminal-panel main-table-panel">
       <div className="panel-head compact-head">
         <div>
@@ -168,15 +171,16 @@ export default function ZlDiscountCardList({ rows = [], signals = {}, events = [
           <span className="mono muted">{updateTimeText(updateTime)}</span>
         </div>
       </div>
-      <p className="muted zl-formula-note">
-        口径：总现金=货币资金+流动/非流动金融资产；偿债现金=总现金−应付职工薪酬−max(应付账款−应收账款,0)；清偿后现金=偿债现金−有息负债；
-        清偿市值比=清偿后现金÷正股总市值；转债现金覆盖倍数=偿债现金÷可转债剩余规模；现金保障综合排名=两项名次相加（越小越好）；金融行业（银行/保险/证券等）不适用已剔除（财务为最新报告期，市值/规模为实时）
-      </p>
       <SimpleDataTable
+        bare
         columns={zlColumns(signalSets)}
         rows={visibleRows}
         emptyText="暂无数据"
       />
     </section>
+    <p className="muted zl-footnote">
+        口径：总现金=货币资金+流动/非流动金融资产；偿债现金=总现金−应付职工薪酬−max(应付账款−应收账款,0)；清偿后现金=偿债现金−有息负债；清偿市值比=清偿后现金÷正股总市值；转债现金覆盖倍数=偿债现金÷可转债剩余规模；现金保障综合分位=(两项名次相加)/2/当日正常上市可转债总数×100%（越小越靠前，前 30% 红、后 30% 绿）；已公告强赎券理论价值=max(转股价值,强赎价)；金融行业（银行/保险/证券等）不适用已剔除（财务为最新报告期，市值/规模为实时）
+    </p>
+    </>
   );
 }

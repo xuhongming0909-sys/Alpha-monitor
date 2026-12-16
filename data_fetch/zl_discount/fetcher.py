@@ -387,42 +387,51 @@ def _fetch_zl_discount_snapshot_locked() -> Dict[str, Any]:
                      "price_mode": "accrued", "put_window_years": row.get("putWindowYears") or 2}
                     if row.get("putTrigger") else None),
         }
-        # 强赎已公告：剩余期限改为最后交易日，到期兑付改强赎赎回价，
-        # 不再走强赎/回售状态机（赎回已确定），也不套到期富余门槛（理论价要算出来）
-        # 到期富余门槛只管买入（strategy 层），不管估值：强赎/即将到期的券照常参与排序
+        # 已公告强赎：理论价值 = max(转股价值, 强赎价)（用户口径 2026-12-16），不走 MC；
+        # 其余券照常 MC 估值；到期富余门槛只管买入（strategy 层），不管估值
         row_min_days = 0
         valuation_end = row.get("maturityDate")
         valuation_src = "maturity_date"
         last_trade_date = metrics._to_date(row.get("redeemLastTradeDate"))
+        row["theoryPrice"] = None
+        row["theoryStderr"] = None
+        row["callProb"] = None
+        row["putProb"] = None
+        row["invalidReason"] = None
         if row.get("redeemActive") and last_trade_date and last_trade_date > asof:
             valuation_end = last_trade_date.isoformat()
             valuation_src = "redeem_last_trade"
-            row_min_days = 0
-            redeem_price = row.get("redeemPrice")
-            if redeem_price:
-                terms["maturity_redeem"] = redeem_price
-            else:
-                missing_redeem_price += 1
-            terms["maturity_date"] = valuation_end
-            terms["call"] = None
-            terms["put"] = None
             valued_by_last_trade += 1
+            redeem_price = row.get("redeemPrice") or row.get("maturityRedeemPrice")
+            if not row.get("redeemPrice"):
+                missing_redeem_price += 1
+            convert_value = row.get("convertValue")
+            if convert_value is None and row.get("convertPrice") and row.get("stockPrice"):
+                convert_value = 100.0 / float(row["convertPrice"]) * float(row["stockPrice"])
+            if convert_value is not None and redeem_price:
+                theory = max(float(convert_value), float(redeem_price))
+                row["theoryPrice"] = round(theory, 6)
+                row["theoryStderr"] = 0.0
+                row["discountScore"] = metrics.discount_score(row["theoryPrice"], row.get("price"))
+            else:
+                row["invalidReason"] = "MISSING_REDEEM_INPUTS"
+                invalid_counts[row["invalidReason"]] = invalid_counts.get(row["invalidReason"], 0) + 1
+        else:
+            result = metrics.value_bond(
+                terms, asof, row.get("price"), row.get("stockPrice"), row.get("sigma"),
+                n_paths=n_paths, r_rf=r_rf, min_remaining_days=row_min_days,
+            )
+            row["theoryPrice"] = result["theory"]
+            row["theoryStderr"] = result["theory_stderr"]
+            row["callProb"] = result["call_prob"]
+            row["putProb"] = result["put_prob"]
+            row["discountScore"] = metrics.discount_score(result["theory"], row.get("price"))
+            row["invalidReason"] = result["invalid_reason"]
+            if result["invalid_reason"]:
+                key = result["invalid_reason"]
+                invalid_counts[key] = invalid_counts.get(key, 0) + 1
         row["valuationEndDate"] = valuation_end
         row["valuationEndSrc"] = valuation_src
-        result = metrics.value_bond(
-            terms, asof, row.get("price"), row.get("stockPrice"), row.get("sigma"),
-            n_paths=n_paths, r_rf=r_rf, min_remaining_days=row_min_days,
-        )
-        row["theoryPrice"] = result["theory"]
-        row["theoryStderr"] = result["theory_stderr"]
-        row["callProb"] = result["call_prob"]
-        row["putProb"] = result["put_prob"]
-        row["discountScore"] = metrics.discount_score(result["theory"], row.get("price"))
-        row["invalidReason"] = result["invalid_reason"]
-        if result["invalid_reason"]:
-            key = result["invalid_reason"]
-            invalid_counts[key] = invalid_counts.get(key, 0) + 1
-
     return {
         "success": True,
         "data": rows,

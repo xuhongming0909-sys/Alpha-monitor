@@ -511,18 +511,21 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
         })
     out_rows.sort(key=lambda r: (r["rank"] is None, r["rank"] or 0, str(r.get("code"))))
 
-    # 现金保障综合排名 = 清偿市值比名次 + 转债现金覆盖倍数名次（两项都是越大越好，
-    # 名次相加，越小越靠前）；任一指标缺失则不给综合排名（不填 0）
+    # 现金保障综合分位 = (清偿市值比名次 + 转债现金覆盖倍数名次)/2/当日正常上市可转债总数×100%，
+    # 越小越靠前；任一指标缺失则不给分位（不填 0）
     net_cash_ranks = _rank_desc({str(r.get("code") or ""): r.get("netCashToMarketCap") for r in out_rows})
     coverage_ranks = _rank_desc({str(r.get("code") or ""): r.get("cbCashCoverage") for r in out_rows})
+    n_total = len(out_rows)
     for row in out_rows:
         code = str(row.get("code") or "")
         rank_net_cash = net_cash_ranks.get(code)
         rank_coverage = coverage_ranks.get(code)
         row["netCashRank"] = rank_net_cash
         row["cbCoverageRank"] = rank_coverage
-        row["combinedRank"] = (rank_net_cash + rank_coverage
-                              if rank_net_cash is not None and rank_coverage is not None else None)
+        row["combinedPercentile"] = (
+            round((rank_net_cash + rank_coverage) / 2.0 / n_total * 100.0, 2)
+            if rank_net_cash is not None and rank_coverage is not None and n_total > 0
+            else None)
     events = build_events(rows, timelines, today, cal_dates, cfg)
 
     # 实时 Top10（用户口径 2026-12-15）：按折价排名取前 N，只剔除明确剔除的 ST/强赎/即期；
@@ -591,7 +594,7 @@ def build_zl_discount_response(payload: dict, bus_records: list) -> dict:
             "清偿后现金 = 偿债现金 − 有息负债（含一年内到期非流动负债、永续债/优先股）",
             "清偿市值比 = 清偿后现金 ÷ 正股总市值",
             "转债现金覆盖倍数 = 偿债现金 ÷ 可转债剩余规模",
-            "现金保障综合排名 = 清偿市值比名次 + 转债现金覆盖倍数名次（越小越好）",
+            "现金保障综合分位 = (两项名次相加)/2/当日正常上市可转债总数×100%（越小越好，前 30% 红、后 30% 绿）",
             "金融行业（银行/保险/证券等）资产负债表不可比，三个现金指标剔除",
         ],
         "sourceNotes": [            "理论价=GBM 蒙特卡洛（ZL 论文口径，QuantHub zl_mc 移植）",
